@@ -4,6 +4,7 @@ import type {
   CategoryRule,
   EngineType,
   EnvCheckReport,
+  GalleryCardItem,
   GradingParams,
   PhotoRecord,
   PresetCard,
@@ -12,6 +13,7 @@ import type {
 
 interface InspectorPanelProps {
   photo: PhotoRecord | null;
+  activeCard: GalleryCardItem | null;
   categories: CategoryRule[];
   pendingFolderName: string;
   presets: PresetCard[];
@@ -30,6 +32,7 @@ interface InspectorPanelProps {
   onOpenPsd: (photoId: string) => void;
   onBatchApplyPreset: (presetId: string) => void;
   onOverrideScreenshot: () => void;
+  onRequestDeleteCard: (card: GalleryCardItem) => void;
 }
 
 interface SliderSpec {
@@ -57,6 +60,7 @@ const SLIDERS: SliderSpec[] = [
 
 export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   photo,
+  activeCard,
   categories,
   pendingFolderName,
   presets,
@@ -75,6 +79,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onOpenPsd,
   onBatchApplyPreset,
   onOverrideScreenshot,
+  onRequestDeleteCard,
 }) => {
   const [draftParams, setDraftParams] = useState<GradingParams | null>(null);
   const [aiAdaptEnabled, setAiAdaptEnabled] = useState(true);
@@ -94,8 +99,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const debounceRef = useRef<number | undefined>(undefined);
 
   useEffect(() => {
-    setDraftParams(photo?.grading_json ? { ...photo.grading_json } : null);
-  }, [photo?.id, photo?.updated_at]);
+    const srcParams = activeCard?.gradingJson ?? photo?.grading_json;
+    setDraftParams(srcParams ? { ...srcParams } : null);
+  }, [photo?.id, activeCard?.key, activeCard?.updatedAt, photo?.updated_at]);
 
   useEffect(() => {
     if (!photo) return;
@@ -135,12 +141,19 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const cam = photo.camera_info || {};
   const skipArtistic = Boolean(draftParams.skip_artistic_grading);
   const envReady = Boolean(envReport?.ready);
+  const activeEngine: EngineType | null = activeCard ? activeCard.engine : photo.active_engine;
+  const targetEngine: EngineType = activeEngine ?? photo.active_engine ?? "builtin";
+  const activePreset = activeCard?.presetId ?? photo.active_preset;
+  const activePsdPath =
+    activeCard?.engine === "builtin"
+      ? photo.renders?.find((r) => r.engine === "agent_ps")?.psd_path ?? photo.psd_path
+      : activeCard?.psdPath ?? photo.psd_path;
 
   const scheduleSliderCommit = (next: GradingParams) => {
     setDraftParams(next);
     if (debounceRef.current) window.clearTimeout(debounceRef.current);
     debounceRef.current = window.setTimeout(() => {
-      onApplyCustomParams(next, photo.active_engine);
+      onApplyCustomParams(next, targetEngine);
     }, 160);
   };
 
@@ -157,9 +170,21 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               {photo.category} · 置信度 {photo.confidence.toFixed(2)} · {photo.width}×{photo.height}
             </div>
           </div>
-          <button className="btn btn-sm" onClick={onOpenProtocol} title="查看真实 Grading JSON 与编译后的 .jsx 脚本">
-            <span>{"{ } 协议/JSX"}</span>
-          </button>
+          <div style={{ display: "flex", gap: "6px" }}>
+            <button className="btn btn-sm" onClick={onOpenProtocol} title="查看真实 Grading JSON 与编译后的 .jsx 脚本">
+              <span>{"{ } 协议/JSX"}</span>
+            </button>
+            {activeCard && (
+              <button
+                className="btn btn-sm"
+                style={{ borderColor: "rgba(239,68,68,0.45)", color: "#fca5a5" }}
+                onClick={() => onRequestDeleteCard(activeCard)}
+                title="删除当前成品或原图"
+              >
+                <span>🗑 删除</span>
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="path-chip" title="物理磁盘相对路径（原图绝对只读）">
@@ -458,8 +483,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
         <div className="engine-switch">
           <button
-            className={`engine-opt ${photo.active_engine === "builtin" ? "active-a" : ""}`}
-            onClick={() => onApplyPreset(photo.active_preset, "builtin", aiAdaptEnabled)}
+            className={`engine-opt ${activeEngine === "builtin" ? "active-a" : ""}`}
+            onClick={() => onApplyPreset(activePreset, "builtin", aiAdaptEnabled)}
           >
             <div className="engine-opt-title">
               <span>⚡ 引擎 A</span>
@@ -469,7 +494,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           </button>
 
           <button
-            className={`engine-opt ${photo.active_engine === "agent_ps" ? "active-b" : ""} ${
+            className={`engine-opt ${activeEngine === "agent_ps" ? "active-b" : ""} ${
               !envReady ? "disabled" : ""
             }`}
             onClick={() => {
@@ -505,13 +530,13 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           <button className="btn btn-ps" style={{ width: "100%" }} onClick={onRunPsAgent} disabled={psRunning}>
             <span>{envReady ? "🪄 调用 Agent 在 PS 中创建非破坏图层" : "🪄 试运行引擎 B（自动触发 FR-303 降级引擎 A）"}</span>
           </button>
-          {photo.psd_path && (
+          {activePsdPath && (
             <button
               className="btn"
               style={{ width: "100%", borderColor: "rgba(49,168,255,0.45)", color: "#7cc8ff" }}
               onClick={() => onOpenPsd(photo.id)}
             >
-              <span>📂 在 Photoshop 中继续精修 ({photo.psd_path.split("/").pop()})</span>
+              <span>📂 在 Photoshop 中继续精修 ({activePsdPath.split("/").pop()})</span>
             </button>
           )}
         </div>
@@ -526,7 +551,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               <button
                 className="btn btn-sm"
                 style={{ height: "21px", fontSize: "10px", padding: "0 6px" }}
-                onClick={() => onBatchApplyPreset(photo.active_preset)}
+                onClick={() => onBatchApplyPreset(activePreset)}
                 title="将当前调色方案应用到当前视图所有照片"
               >
                 批量套用
@@ -551,8 +576,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             {presets.map((preset) => (
               <div
                 key={preset.id}
-                className={`preset-card ${photo.active_preset === preset.id ? "active" : ""}`}
-                onClick={() => onApplyPreset(preset.id, photo.active_engine, aiAdaptEnabled)}
+                className={`preset-card ${activePreset === preset.id ? "active" : ""}`}
+                onClick={() => onApplyPreset(preset.id, targetEngine, aiAdaptEnabled)}
               >
                 <img
                   className="preset-preview"
@@ -562,7 +587,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 <div className="preset-info">
                   <div className="preset-name">
                     <span>{preset.name}</span>
-                    {photo.active_preset === preset.id && <span style={{ color: "#60a5fa" }}>●</span>}
+                    {activePreset === preset.id && <span style={{ color: "#60a5fa" }}>●</span>}
                   </div>
                   <div className="preset-desc" title={preset.description}>
                     {preset.description}
@@ -586,7 +611,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 onChange={(e) => {
                   const val = e.target.checked;
                   setAiAdaptEnabled(val);
-                  onApplyPreset(photo.active_preset, photo.active_engine, val);
+                  onApplyPreset(activePreset, targetEngine, val);
                 }}
               />
               <span className="switch-slider" />
@@ -603,7 +628,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 style={{ height: "22px", fontSize: "10.5px" }}
                 onClick={() => {
                   setAiAdaptEnabled(true);
-                  onApplyPreset(photo.active_preset, photo.active_engine, true);
+                  onApplyPreset(activePreset, targetEngine, true);
                 }}
               >
                 重新算参
@@ -626,7 +651,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             <button
               className="btn btn-sm"
               style={{ height: "22px", fontSize: "10.5px" }}
-              onClick={() => onApplyPreset(photo.active_preset, photo.active_engine, aiAdaptEnabled)}
+              onClick={() => onApplyPreset(activePreset, targetEngine, aiAdaptEnabled)}
             >
               重置默认
             </button>

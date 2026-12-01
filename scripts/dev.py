@@ -36,6 +36,26 @@ def wait_for_backend(url: str, timeout: float = 20.0) -> bool:
     return False
 
 
+def _build_frontend_cmd(use_tauri: bool) -> list[str] | None:
+    """Resolve frontend dev command safely across Windows/macOS/Linux (handles npm fallback & pnpm script-shell=cmd.exe)."""
+    npm_bin = shutil.which("npm")
+    pnpm_bin = shutil.which("pnpm")
+    if not pnpm_bin and not npm_bin:
+        return None
+
+    if use_tauri:
+        if pnpm_bin:
+            return [pnpm_bin, "exec", "tauri", "dev"]
+        return [npm_bin, "exec", "--", "tauri", "dev"]  # type: ignore[list-item]
+
+    # On Windows, `pnpm dev` hangs inside an interactive cmd.exe prompt when user `.npmrc` sets `script-shell=cmd.exe`.
+    if os.name == "nt" and npm_bin:
+        return [npm_bin, "run", "dev"]
+    if pnpm_bin:
+        return [pnpm_bin, "exec", "vite", "--port", "1420", "--strictPort"]
+    return [npm_bin, "run", "dev"]  # type: ignore[list-item]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Start PixelFlow Studio backend + frontend dev environment")
     parser.add_argument("--library-root", default="", help="Override PIXELFLOW_LIBRARY_ROOT")
@@ -44,8 +64,12 @@ def main() -> int:
     args = parser.parse_args()
 
     py_bin = resolve_python()
-    pnpm_bin = shutil.which("pnpm") or shutil.which("npm")
-    if not pnpm_bin:
+    use_tauri = args.tauri and shutil.which("cargo") is not None
+    if args.tauri and not use_tauri:
+        print("[dev] Warning: Rust `cargo` not found, falling back to browser Vite mode.")
+
+    frontend_cmd = _build_frontend_cmd(use_tauri)
+    if not frontend_cmd:
         print("Error: pnpm or npm not found in PATH.", file=sys.stderr)
         return 1
 
@@ -105,16 +129,11 @@ def main() -> int:
             cleanup()
             return 1
 
-        use_tauri = args.tauri and shutil.which("cargo") is not None
-        if args.tauri and not use_tauri:
-            print("[dev] Warning: Rust `cargo` not found, falling back to browser Vite mode.")
-
         frontend_env = os.environ.copy()
         frontend_env["VITE_BACKEND_URL"] = f"http://127.0.0.1:{args.port}"
-        cmd = [pnpm_bin, "tauri", "dev"] if use_tauri else [pnpm_bin, "dev"]
-        print(f"[dev] Starting frontend ({' '.join(cmd)}) -> http://127.0.0.1:1420")
+        print(f"[dev] Starting frontend ({' '.join(frontend_cmd)}) -> http://127.0.0.1:1420")
         frontend_proc = subprocess.Popen(
-            cmd,
+            frontend_cmd,
             cwd=str(FRONTEND_DIR),
             env=frontend_env,
             start_new_session=(os.name != "nt"),

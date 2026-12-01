@@ -721,7 +721,9 @@
       font-family: var(--font-mono);
     }
     .mini-badge.raw { color: #fcd34d; border-color: rgba(251, 191, 36, 0.3); }
+    .mini-badge.engine-a { background: rgba(14, 116, 144, 0.88); color: #a5f3fc; border-color: rgba(34, 211, 238, 0.45); }
     .mini-badge.ps { background: rgba(0, 30, 54, 0.88); color: #60c0ff; border-color: rgba(49, 168, 255, 0.45); }
+    .mini-badge.raw-only { background: rgba(51, 65, 85, 0.88); color: #cbd5e1; border-color: rgba(148, 163, 184, 0.38); }
     .mini-badge.warn { background: rgba(120, 53, 15, 0.88); color: #fde68a; border-color: rgba(245, 158, 11, 0.5); }
     .mini-badge.match { background: rgba(6, 78, 59, 0.9); color: #6ee7b7; border-color: rgba(16, 185, 129, 0.45); }
 
@@ -774,6 +776,10 @@
     .card-action-btn:hover {
       background: var(--accent);
       border-color: var(--accent);
+    }
+    .card-action-btn.danger:hover {
+      background: #dc2626;
+      border-color: #ef4444;
     }
 
     .photo-card-footer {

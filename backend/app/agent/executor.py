@@ -124,18 +124,22 @@ class PhotoshopAgentExecutor:
         params: GradingParams,
         timeout_seconds: float = 30.0,
         faces: list[dict[str, Any]] | None = None,
+        output_render_path: Path | None = None,
+        fallback_render_path: Path | None = None,
     ) -> AgentExecutionResult:
         """
         尝试调度引擎 B (`agent-desktop` + Photoshop `.jsx`)；
         若未通过 FR-300 自检、执行超时或外部异常，无缝降级回引擎 A 输出有效预览成片。
         """
-        render_abs = self.paths.renders_dir / f"{photo_id}.jpg"
+        render_abs = output_render_path or (self.paths.renders_dir / f"{photo_id}.jpg")
+        fallback_abs = fallback_render_path or render_abs
         psd_abs = self.paths.projects_dir / f"{photo_id}.psd"
         jsx_abs = self.paths.projects_dir / f"{photo_id}.jsx"
         status_abs = self.paths.projects_dir / f"{photo_id}.jsx.status"
 
         # 1. NFR 绝对只读防线
         self.paths.ensure_not_original(render_abs, original_path)
+        self.paths.ensure_not_original(fallback_abs, original_path)
         self.paths.ensure_not_original(psd_abs, original_path)
         self.paths.ensure_not_original(jsx_abs, original_path)
 
@@ -159,7 +163,7 @@ class PhotoshopAgentExecutor:
                 photo_id=photo_id,
                 rgb_preview=rgb_preview,
                 params=params,
-                render_abs=render_abs,
+                render_abs=fallback_abs,
                 jsx_abs=jsx_abs,
                 faces=faces,
                 reason=reason,
@@ -211,7 +215,7 @@ class PhotoshopAgentExecutor:
                 photo_id=photo_id,
                 rgb_preview=rgb_preview,
                 params=params,
-                render_abs=render_abs,
+                render_abs=fallback_abs,
                 jsx_abs=jsx_abs,
                 faces=faces,
                 reason="timeout",
@@ -222,7 +226,7 @@ class PhotoshopAgentExecutor:
                 photo_id=photo_id,
                 rgb_preview=rgb_preview,
                 params=params,
-                render_abs=render_abs,
+                render_abs=fallback_abs,
                 jsx_abs=jsx_abs,
                 faces=faces,
                 reason=f"execution_error:{exc}",

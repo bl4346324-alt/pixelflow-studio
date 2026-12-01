@@ -33,6 +33,9 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
       ...(init?.headers || {}),
     },
   });
+  if (!resp) {
+    throw new Error("未收到服务响应，请确认前后端服务 (python scripts/dev.py) 正在运行");
+  }
   if (!resp.ok) {
     let detail = `HTTP ${resp.status}`;
     try {
@@ -49,10 +52,12 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
 export function getPhotoFileUrl(
   photoId: string,
   kind: "thumb" | "render" | "original" | "original_preview",
-  cacheKey?: string
+  cacheKey?: string,
+  engine?: EngineType
 ): string {
   const v = cacheKey ? `&v=${encodeURIComponent(cacheKey)}` : "";
-  return `${API_BASE}/api/photos/${encodeURIComponent(photoId)}/file?kind=${kind}${v}`;
+  const eng = engine ? `&engine=${encodeURIComponent(engine)}` : "";
+  return `${API_BASE}/api/photos/${encodeURIComponent(photoId)}/file?kind=${kind}${eng}${v}`;
 }
 
 export function getPresetPreviewUrl(presetId: string, photoId?: string): string {
@@ -153,8 +158,9 @@ export const api = {
     return requestJson("/api/photos/stats");
   },
 
-  getHistogram(photoId: string): Promise<HistogramResponse> {
-    return requestJson(`/api/photos/${encodeURIComponent(photoId)}/histogram`);
+  getHistogram(photoId: string, engine?: EngineType): Promise<HistogramResponse> {
+    const qs = engine ? `?engine=${encodeURIComponent(engine)}` : "";
+    return requestJson(`/api/photos/${encodeURIComponent(photoId)}/histogram${qs}`);
   },
 
   recategorizePhoto(photoId: string, category: string): Promise<PhotoRecord> {
@@ -210,8 +216,28 @@ export const api = {
     });
   },
 
+  deletePhotoRender(
+    photoId: string,
+    engine: EngineType
+  ): Promise<{ deleted_engine: EngineType; photo: PhotoRecord | null }> {
+    return requestJson(`/api/photos/${encodeURIComponent(photoId)}/renders/${encodeURIComponent(engine)}`, {
+      method: "DELETE",
+    });
+  },
+
+  deletePhoto(
+    photoId: string,
+    deleteOriginal = false
+  ): Promise<{ deleted_photo_id: string; deleted_original: boolean }> {
+    return requestJson(
+      `/api/photos/${encodeURIComponent(photoId)}?delete_original=${deleteOriginal ? "true" : "false"}`,
+      { method: "DELETE" }
+    );
+  },
+
   exportPhotos(payload: {
     photo_ids: string[];
+    targets?: Array<{ photo_id: string; engine?: EngineType | null }>;
     output_dir: string;
     max_dimension: number | null;
     jpeg_quality: number;
@@ -254,8 +280,9 @@ export const api = {
     });
   },
 
-  getPhotoProtocol(photoId: string): Promise<ProtocolResponse> {
-    return requestJson(`/api/grading/photos/${encodeURIComponent(photoId)}/protocol`);
+  getPhotoProtocol(photoId: string, engine?: EngineType): Promise<ProtocolResponse> {
+    const qs = engine ? `?engine=${encodeURIComponent(engine)}` : "";
+    return requestJson(`/api/grading/photos/${encodeURIComponent(photoId)}/protocol${qs}`);
   },
 
   searchPhotos(query: string, topK = 24, includeHidden = false): Promise<SearchResponse> {

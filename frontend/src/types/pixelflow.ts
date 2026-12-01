@@ -95,6 +95,19 @@ export interface GradingParams {
   ai_notes: string[];
 }
 
+export interface PhotoRenderRecord {
+  id: string;
+  photo_id: string;
+  engine: EngineType;
+  preset_id: string;
+  grading_json: GradingParams;
+  render_path: string;
+  psd_path: string | null;
+  jsx_path: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface PhotoRecord {
   id: string;
   original_path: string;
@@ -106,6 +119,7 @@ export interface PhotoRecord {
   active_preset: string;
   active_engine: EngineType;
   grading_json: GradingParams;
+  renders?: PhotoRenderRecord[];
   exif_taken_at: string;
   camera_info: CameraInfo;
   year_month: string;
@@ -116,6 +130,17 @@ export interface PhotoRecord {
   created_at: string;
   updated_at: string;
   has_embedding: boolean;
+}
+
+export interface GalleryCardItem {
+  key: string;
+  photo: PhotoRecord;
+  render: PhotoRenderRecord | null;
+  engine: EngineType | null;
+  presetId: string;
+  gradingJson: GradingParams;
+  psdPath: string | null;
+  updatedAt: string;
 }
 
 export interface CategoryRule {

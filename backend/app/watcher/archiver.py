@@ -232,7 +232,7 @@ class IngestionPipeline:
         skip_artistic = rule.skip_artistic_grading if rule else False
         is_hidden = rule.hide_from_timeline if rule else False
 
-        render_abs = self.paths.renders_dir / f"{photo_id}.jpg"
+        render_abs = self.paths.renders_dir / f"{photo_id}_builtin.jpg"
         self.paths.ensure_not_original(render_abs, archived_path)
 
         if self.grader is not None:
@@ -308,7 +308,7 @@ class IngestionPipeline:
         is_hidden = rule.hide_from_timeline if rule else False
 
         rgb_preview, _, _ = load_image_rgb(new_abs, max_dim=1920, prefer_raw_thumb=True)
-        render_abs = self.paths.renders_dir / f"{photo_id}.jpg"
+        render_abs = self.paths.renders_dir / f"{photo_id}_builtin.jpg"
         self.paths.ensure_not_original(render_abs, new_abs)
 
         if self.grader is not None:

@@ -47,8 +47,14 @@ class BatchReclassifyRequest(BaseModel):
     sync_builtin_prompts: bool = False
 
 
+class ExportTarget(BaseModel):
+    photo_id: str = Field(..., min_length=1)
+    engine: Literal["builtin", "agent_ps"] | None = None
+
+
 class BatchExportRequest(BaseModel):
-    photo_ids: list[str] = Field(..., min_length=1)
+    photo_ids: list[str] = Field(default_factory=list)
+    targets: list[ExportTarget] | None = None
     output_dir: str = Field(..., min_length=1)
     max_dimension: int | None = Field(default=None, ge=320, le=12000)
     jpeg_quality: int = Field(default=92, ge=50, le=100)
@@ -102,6 +108,7 @@ def get_photo_file(
     photo_id: str,
     request: Request,
     kind: Literal["thumb", "render", "original", "original_preview"] = "render",
+    engine: Literal["builtin", "agent_ps"] | None = None,
 ):
     runtime = request.app.state.runtime
     photo = runtime.db.get_photo(photo_id)
@@ -121,9 +128,19 @@ def get_photo_file(
         Image.fromarray(rgb, mode="RGB").save(buf, format="JPEG", quality=92)
         return Response(content=buf.getvalue(), media_type="image/jpeg")
 
-    rel_key = {"thumb": "thumb_path", "render": "render_path", "original": "original_path"}[kind]
+    if kind == "render" and engine is not None:
+        render_row = runtime.db.get_render(photo_id, engine)
+        if render_row is None or not render_row.get("render_path"):
+            raise HTTPException(status_code=404, detail=f"render for engine '{engine}' not found")
+        rel_path = render_row["render_path"]
+    else:
+        rel_key = {"thumb": "thumb_path", "render": "render_path", "original": "original_path"}[kind]
+        rel_path = photo.get(rel_key) or ""
+        if not rel_path:
+            raise HTTPException(status_code=404, detail=f"{kind} file not available")
+
     try:
-        file_path = runtime.paths.resolve_rel(photo[rel_key])
+        file_path = runtime.paths.resolve_rel(rel_path)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -133,7 +150,11 @@ def get_photo_file(
 
 
 @router.get("/{photo_id}/histogram")
-def get_photo_histogram(photo_id: str, request: Request) -> dict[str, Any]:
+def get_photo_histogram(
+    photo_id: str,
+    request: Request,
+    engine: Literal["builtin", "agent_ps"] | None = None,
+) -> dict[str, Any]:
     """FR-402 返回原图与成片的 RGB + Luma 直方图。"""
     runtime = request.app.state.runtime
     photo = runtime.db.get_photo(photo_id)
@@ -141,12 +162,22 @@ def get_photo_histogram(photo_id: str, request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail="Photo not found")
 
     orig_abs = runtime.paths.resolve_rel(photo["original_path"])
-    render_abs = runtime.paths.resolve_rel(photo["render_path"])
-    if not orig_abs.is_file() or not render_abs.is_file():
-        raise HTTPException(status_code=404, detail="Photo files missing on disk")
+    if not orig_abs.is_file():
+        raise HTTPException(status_code=404, detail="Original photo missing on disk")
 
+    if engine is not None:
+        render_row = runtime.db.get_render(photo_id, engine)
+        render_rel = render_row["render_path"] if render_row else ""
+    else:
+        render_rel = photo.get("render_path") or ""
+
+    render_abs = runtime.paths.resolve_rel(render_rel) if render_rel else None
     orig_rgb, _, _ = load_image_rgb(orig_abs, max_dim=512, prefer_raw_thumb=True)
-    render_rgb, _, _ = load_image_rgb(render_abs, max_dim=512)
+    if render_abs is not None and render_abs.is_file():
+        render_rgb, _, _ = load_image_rgb(render_abs, max_dim=512)
+    else:
+        render_rgb = orig_rgb
+
     return {
         "photo_id": photo_id,
         "original": BuiltinGradingEngine.compute_rgb_histogram(orig_rgb),
@@ -468,10 +499,109 @@ def _extract_sanitized_exif_bytes(orig_path: Path) -> bytes | None:
         return None
 
 
+def _safe_unlink_pixelflow_file(runtime: Any, rel_path: str | None) -> None:
+    if not rel_path:
+        return
+    try:
+        abs_path = runtime.paths.resolve_rel(rel_path)
+    except ValueError:
+        return
+    if runtime.paths.is_in_pixelflow(abs_path) and abs_path.is_file():
+        abs_path.unlink(missing_ok=True)
+
+
+def _cleanup_ps_project_files(runtime: Any, photo_id: str, psd_rel: str | None = None, jsx_rel: str | None = None) -> None:
+    _safe_unlink_pixelflow_file(runtime, psd_rel)
+    _safe_unlink_pixelflow_file(runtime, jsx_rel)
+    for path in (
+        runtime.paths.projects_dir / f"{photo_id}.psd",
+        runtime.paths.projects_dir / f"{photo_id}.jsx",
+        runtime.paths.projects_dir / f"{photo_id}.jsx.status",
+    ):
+        if path.is_file():
+            path.unlink(missing_ok=True)
+
+
+@router.delete("/{photo_id}/renders/{engine}")
+def delete_photo_render(
+    photo_id: str,
+    engine: Literal["builtin", "agent_ps"],
+    request: Request,
+) -> dict[str, Any]:
+    """删除指定引擎（引擎 A 或引擎 B）生成的成品与工程文件，原图保持只读不变。"""
+    runtime = request.app.state.runtime
+    if runtime.db.get_photo(photo_id) is None:
+        raise HTTPException(status_code=404, detail="Photo not found")
+
+    deleted, updated = runtime.db.delete_render(photo_id, engine)
+    if deleted is None:
+        raise HTTPException(status_code=404, detail=f"Render for engine '{engine}' not found")
+
+    remaining_paths = {
+        r.get("render_path") for r in (updated.get("renders", []) if updated else []) if r.get("render_path")
+    }
+    if deleted.get("render_path") and deleted["render_path"] not in remaining_paths:
+        _safe_unlink_pixelflow_file(runtime, deleted["render_path"])
+
+    if engine == "agent_ps":
+        _cleanup_ps_project_files(runtime, photo_id, deleted.get("psd_path"), deleted.get("jsx_path"))
+
+    runtime.event_bus.publish(
+        "photo.render_deleted",
+        {"photo_id": photo_id, "engine": engine, "photo": updated},
+    )
+    return {"deleted_engine": engine, "photo": updated}
+
+
+@router.delete("/{photo_id}")
+def delete_photo_record(
+    photo_id: str,
+    request: Request,
+    delete_original: bool = False,
+) -> dict[str, Any]:
+    """删除照片记录与所有衍生文件；仅当 delete_original=true 时同时删除磁盘上的原始照片。"""
+    runtime = request.app.state.runtime
+    removed = runtime.db.delete_photo(photo_id)
+    if removed is None:
+        raise HTTPException(status_code=404, detail="Photo not found")
+
+    _safe_unlink_pixelflow_file(runtime, removed.get("thumb_path"))
+    _safe_unlink_pixelflow_file(runtime, removed.get("render_path"))
+    for r in removed.get("renders", []):
+        _safe_unlink_pixelflow_file(runtime, r.get("render_path"))
+        _safe_unlink_pixelflow_file(runtime, r.get("psd_path"))
+        _safe_unlink_pixelflow_file(runtime, r.get("jsx_path"))
+    _cleanup_ps_project_files(runtime, photo_id, removed.get("psd_path"))
+
+    deleted_orig = False
+    if delete_original:
+        try:
+            orig_abs = runtime.paths.resolve_rel(removed["original_path"])
+            if orig_abs.is_file() and not runtime.paths.is_in_pixelflow(orig_abs):
+                orig_abs.unlink()
+                deleted_orig = True
+        except ValueError:
+            pass
+
+    runtime.event_bus.publish(
+        "photo.deleted",
+        {"photo_id": photo_id, "deleted_original": deleted_orig},
+    )
+    return {"deleted_photo_id": photo_id, "deleted_original": deleted_orig}
+
+
 @router.post("/export")
 def batch_export_photos(body: BatchExportRequest, request: Request) -> dict[str, Any]:
     """FR-403 批量全尺寸/自定义分辨率导出成片，支持 JPG 质量与 EXIF 保留开关。"""
     runtime = request.app.state.runtime
+    targets: list[ExportTarget] = (
+        list(body.targets)
+        if body.targets
+        else [ExportTarget(photo_id=pid) for pid in body.photo_ids]
+    )
+    if not targets:
+        raise HTTPException(status_code=422, detail="At least one photo_id or target is required")
+
     out_dir = Path(body.output_dir).expanduser().resolve()
 
     # NFR 安全校验：导出目标目录严禁直接指向存在原图的图库归档目录或 .pixelflow 内部
@@ -482,7 +612,12 @@ def batch_export_photos(body: BatchExportRequest, request: Request) -> dict[str,
     exported: list[dict[str, str]] = []
     errors: list[dict[str, str]] = []
 
-    for pid in body.photo_ids:
+    photo_target_counts: dict[str, int] = {}
+    for t in targets:
+        photo_target_counts[t.photo_id] = photo_target_counts.get(t.photo_id, 0) + 1
+
+    for target in targets:
+        pid = target.photo_id
         photo = runtime.db.get_photo(pid)
         if photo is None:
             errors.append({"photo_id": pid, "error": "Photo not found"})
@@ -494,11 +629,24 @@ def batch_export_photos(body: BatchExportRequest, request: Request) -> dict[str,
             continue
 
         try:
-            rgb, _, _ = load_image_rgb(orig_abs, max_dim=body.max_dimension, prefer_raw_thumb=False)
-            params = GradingParams.model_validate(photo["grading_json"])
-            rendered = runtime.grading_engine.render_rgb(rgb, params, max_dim=body.max_dimension)
+            render_entry = runtime.db.get_render(pid, target.engine) if target.engine else None
+            use_ps_render = target.engine == "agent_ps" and render_entry and render_entry.get("render_path")
 
-            out_name = f"{orig_abs.stem}_pixelflow.jpg"
+            if use_ps_render:
+                ps_render_abs = runtime.paths.resolve_rel(render_entry["render_path"])  # type: ignore[index]
+                if not ps_render_abs.is_file():
+                    raise FileNotFoundError("Engine B render missing on disk")
+                rendered, _, _ = load_image_rgb(ps_render_abs, max_dim=body.max_dimension, prefer_raw_thumb=False)
+            else:
+                raw_grading = render_entry["grading_json"] if render_entry else photo["grading_json"]
+                rgb, _, _ = load_image_rgb(orig_abs, max_dim=body.max_dimension, prefer_raw_thumb=False)
+                params = GradingParams.model_validate(raw_grading)
+                rendered = runtime.grading_engine.render_rgb(rgb, params, max_dim=body.max_dimension)
+
+            engine_suffix = ""
+            if target.engine and photo_target_counts.get(pid, 1) > 1:
+                engine_suffix = "_ps" if target.engine == "agent_ps" else "_engineA"
+            out_name = f"{orig_abs.stem}_pixelflow{engine_suffix}.jpg"
             dst = resolve_non_conflicting_path(out_dir, out_name)
             runtime.paths.ensure_not_original(dst, orig_abs)
 

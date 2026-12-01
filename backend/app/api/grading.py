@@ -123,13 +123,17 @@ def apply_grading_to_photo(
     else:
         params = get_preset_params(preset_id)
 
-    render_abs = runtime.paths.renders_dir / f"{photo_id}.jpg"
-    runtime.paths.ensure_not_original(render_abs, orig_abs)
+    builtin_render_abs = runtime.paths.renders_dir / f"{photo_id}_builtin.jpg"
+    ps_render_abs = runtime.paths.renders_dir / f"{photo_id}_agent_ps.jpg"
+    runtime.paths.ensure_not_original(builtin_render_abs, orig_abs)
+    runtime.paths.ensure_not_original(ps_render_abs, orig_abs)
 
     fallback_triggered = False
     fallback_reason: str | None = None
     engine_used: str = body.engine
     psd_rel: str | None = None
+    jsx_rel: str | None = None
+    final_render_abs = builtin_render_abs
 
     if body.engine == "agent_ps":
         timeout_sec = body.timeout_seconds or float(runtime.config.ps_timeout_seconds)
@@ -139,20 +143,25 @@ def apply_grading_to_photo(
             rgb_preview=rgb_preview,
             params=params,
             timeout_seconds=timeout_sec,
+            output_render_path=ps_render_abs,
+            fallback_render_path=builtin_render_abs,
         )
         engine_used = res.engine_used
         fallback_triggered = res.fallback_triggered
         fallback_reason = res.fallback_reason
         grading_dict = res.grading_json
+        final_render_abs = res.render_path
         if res.psd_path is not None:
             psd_rel = runtime.paths.to_rel(res.psd_path)
+        if res.jsx_path is not None and not res.fallback_triggered:
+            jsx_rel = runtime.paths.to_rel(res.jsx_path)
     else:
         grading_dict = runtime.grading_engine.grade_and_render(
             rgb_preview,
             preset_id=preset_id,
             skip_artistic_grading=skip_artistic,
             faces=None,
-            output_render_path=render_abs,
+            output_render_path=builtin_render_abs,
             custom_params=params,
         )
 
@@ -161,8 +170,9 @@ def apply_grading_to_photo(
         active_preset=preset_id,
         active_engine=engine_used,
         grading_json=grading_dict,
-        render_path=runtime.paths.to_rel(render_abs),
+        render_path=runtime.paths.to_rel(final_render_abs),
         psd_path=psd_rel,
+        jsx_path=jsx_rel,
     )
     runtime.event_bus.publish(
         "photo.graded",
@@ -182,17 +192,24 @@ def apply_grading_to_photo(
 
 
 @router.get("/photos/{photo_id}/protocol")
-def get_photo_grading_protocol(photo_id: str, request: Request) -> dict[str, Any]:
+def get_photo_grading_protocol(
+    photo_id: str,
+    request: Request,
+    engine: Literal["builtin", "agent_ps"] | None = None,
+) -> dict[str, Any]:
     """返回照片当前实时生效的 Grading JSON 协议与编译后的 PS `.jsx` 脚本预览 (FR-203 & FR-302)。"""
     runtime = request.app.state.runtime
     photo = runtime.db.get_photo(photo_id)
     if photo is None:
         raise HTTPException(status_code=404, detail="Photo not found")
 
-    params = GradingParams.model_validate(photo["grading_json"])
+    target_engine = engine or photo.get("active_engine") or "builtin"
+    render_entry = runtime.db.get_render(photo_id, target_engine) if engine else None
+    raw_grading = render_entry["grading_json"] if render_entry else photo["grading_json"]
+    params = GradingParams.model_validate(raw_grading)
     orig_abs = runtime.paths.resolve_rel(photo["original_path"])
     psd_abs = runtime.paths.projects_dir / f"{photo_id}.psd"
-    jpg_abs = runtime.paths.renders_dir / f"{photo_id}.jpg"
+    jpg_abs = runtime.paths.renders_dir / f"{photo_id}_{target_engine}.jpg"
     jsx_script = compile_grading_to_jsx(
         params,
         original_path=orig_abs,
@@ -243,7 +260,7 @@ def batch_apply_preset(body: BatchApplyPresetRequest, request: Request) -> dict[
         else:
             params = get_preset_params(body.preset_id)
 
-        render_abs = runtime.paths.renders_dir / f"{pid}.jpg"
+        render_abs = runtime.paths.renders_dir / f"{pid}_builtin.jpg"
         runtime.paths.ensure_not_original(render_abs, orig_abs)
         grading_dict = runtime.grading_engine.grade_and_render(
             rgb_preview,

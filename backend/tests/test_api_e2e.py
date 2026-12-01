@@ -272,3 +272,99 @@ def test_full_backend_api_and_websocket_e2e(tmp_path: Path) -> None:
         assert exported_file.is_file()
         with Image.open(exported_file) as exp_img:
             assert exp_img.getexif().get(271) == "Fujifilm"
+
+
+def test_dual_engine_renders_and_delete_endpoints(tmp_path: Path) -> None:
+    from app.agent import AgentDesktopInfo, EnvCheckReport, HostAppInfo
+
+    library_root = tmp_path / "PixelFlowDual"
+    drop_source = tmp_path / "Drop"
+    drop_source.mkdir(parents=True)
+    src = drop_source / "IMG_DUAL.JPG"
+    _write_sample_sunset_exif(src)
+
+    app = create_app(library_root=library_root, enable_watcher=False)
+
+    class _FakePsRunner:
+        def execute_jsx(self, jsx_path: Path, *, host_app_path: str | None, timeout_seconds: float):
+            psd_path = library_root / ".pixelflow" / "projects" / f"{jsx_path.stem}.psd"
+            render_path = library_root / ".pixelflow" / "renders" / f"{jsx_path.stem}_agent_ps.jpg"
+            psd_path.parent.mkdir(parents=True, exist_ok=True)
+            render_path.parent.mkdir(parents=True, exist_ok=True)
+            psd_path.write_bytes(b"8BPS-ps-mock")
+            Image.fromarray(np.full((120, 160, 3), 210, dtype=np.uint8), mode="RGB").save(render_path, format="JPEG")
+            return 0, "OK"
+
+    def _ready_env() -> EnvCheckReport:
+        return EnvCheckReport(
+            ready=True,
+            badge="ready",
+            badge_label="已就绪",
+            platform="Windows",
+            agent_desktop=AgentDesktopInfo(installed=True, path="agent-desktop"),
+            host_apps=[HostAppInfo(name="Adobe Photoshop", kind="photoshop", installed=True, path="Photoshop.exe")],
+            preferred_host=HostAppInfo(name="Adobe Photoshop", kind="photoshop", installed=True, path="Photoshop.exe"),
+            permissions=[],
+            guidance=[],
+            elapsed_ms=5.0,
+            checked_at="2026-12-01T00:00:00Z",
+        )
+
+    with TestClient(app) as client:
+        runtime = app.state.runtime
+        runtime.agent_executor.runner = _FakePsRunner()
+        runtime.agent_executor.env_checker = _ready_env
+
+        imp = client.post(
+            "/api/workspace/import-paths",
+            json={"paths": [str(src)], "copy_outside_files": True},
+        )
+        assert imp.status_code == 200
+        pid = imp.json()["results"][0]["photo"]["id"]
+
+        # 1. Apply Engine A
+        res_a = client.post(
+            f"/api/grading/photos/{pid}/apply",
+            json={"preset_id": "kodak_portra", "engine": "builtin", "recompute_ai_params": False},
+        )
+        assert res_a.status_code == 200
+        assert len(res_a.json()["photo"]["renders"]) == 1
+        assert res_a.json()["photo"]["renders"][0]["engine"] == "builtin"
+
+        # 2. Apply Engine B -> both Engine A and Engine B renders remain
+        res_b = client.post(
+            f"/api/grading/photos/{pid}/apply",
+            json={"preset_id": "black_gold", "engine": "agent_ps", "recompute_ai_params": False},
+        )
+        assert res_b.status_code == 200
+        assert res_b.json()["engine_used"] == "agent_ps"
+        renders = res_b.json()["photo"]["renders"]
+        assert {r["engine"] for r in renders} == {"builtin", "agent_ps"}
+
+        # Both render files are readable independently
+        r_a = client.get(f"/api/photos/{pid}/file", params={"kind": "render", "engine": "builtin"})
+        r_b = client.get(f"/api/photos/{pid}/file", params={"kind": "render", "engine": "agent_ps"})
+        assert r_a.status_code == 200 and r_b.status_code == 200
+        assert r_a.content != r_b.content
+
+        # Filter by engine returns the photo for both
+        assert client.get("/api/photos", params={"engine": "builtin"}).json()["total"] == 1
+        assert client.get("/api/photos", params={"engine": "agent_ps"}).json()["total"] == 1
+
+        # 3. Delete Engine B render only -> Engine A and original remain intact
+        del_b = client.delete(f"/api/photos/{pid}/renders/agent_ps")
+        assert del_b.status_code == 200
+        rem_photo = del_b.json()["photo"]
+        assert [r["engine"] for r in rem_photo["renders"]] == ["builtin"]
+        assert not (library_root / ".pixelflow" / "projects" / f"{pid}.psd").exists()
+        assert not (library_root / ".pixelflow" / "renders" / f"{pid}_agent_ps.jpg").exists()
+        assert (library_root / ".pixelflow" / "renders" / f"{pid}_builtin.jpg").is_file()
+        orig_abs = runtime.paths.resolve_rel(rem_photo["original_path"])
+        assert orig_abs.is_file()
+
+        # 4. Delete full photo including original file on disk
+        del_all = client.delete(f"/api/photos/{pid}", params={"delete_original": "true"})
+        assert del_all.status_code == 200
+        assert del_all.json()["deleted_original"] is True
+        assert not orig_abs.exists()
+        assert client.get(f"/api/photos/{pid}").status_code == 404

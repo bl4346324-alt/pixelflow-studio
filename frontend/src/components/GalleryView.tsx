@@ -1,44 +1,46 @@
 import React, { useState } from "react";
 import { getPhotoFileUrl } from "../services/api";
-import type { PhotoRecord, PresetCard } from "../types/pixelflow";
+import type { GalleryCardItem, PresetCard } from "../types/pixelflow";
 
 export type ViewMode = "masonry" | "grid" | "compare";
 
 interface GalleryViewProps {
-  photos: PhotoRecord[];
+  cards: GalleryCardItem[];
   presets: PresetCard[];
-  selectedPhotoId: string | null;
+  selectedCardKey: string | null;
   viewMode: ViewMode;
   engineFilter: string;
   batchMode: boolean;
-  batchSelectedIds: Set<string>;
+  batchSelectedKeys: Set<string>;
   stageTitle: string;
   searchScores: Record<string, number> | null;
   pendingFolderName: string;
-  onSelectPhoto: (id: string) => void;
-  onDoubleClickPhoto: (id: string) => void;
+  onSelectCard: (card: GalleryCardItem) => void;
+  onDoubleClickCard: (card: GalleryCardItem) => void;
+  onRequestDeleteCard: (card: GalleryCardItem) => void;
   onChangeViewMode: (mode: ViewMode) => void;
   onChangeEngineFilter: (val: string) => void;
   onToggleBatchMode: () => void;
   onSelectAllBatch: () => void;
-  onToggleBatchCheck: (id: string) => void;
+  onToggleBatchCheck: (cardKey: string) => void;
   onResetFilters: () => void;
   onDropFilesUpload: (files: FileList) => void;
 }
 
 export const GalleryView: React.FC<GalleryViewProps> = ({
-  photos,
+  cards,
   presets,
-  selectedPhotoId,
+  selectedCardKey,
   viewMode,
   engineFilter,
   batchMode,
-  batchSelectedIds,
+  batchSelectedKeys,
   stageTitle,
   searchScores,
   pendingFolderName,
-  onSelectPhoto,
-  onDoubleClickPhoto,
+  onSelectCard,
+  onDoubleClickCard,
+  onRequestDeleteCard,
   onChangeViewMode,
   onChangeEngineFilter,
   onToggleBatchMode,
@@ -92,9 +94,9 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
             onChange={(e) => onChangeEngineFilter(e.target.value)}
             title="按执行引擎/工程状态筛选"
           >
-            <option value="all">全部修图状态</option>
-            <option value="agent_ps">仅看已生成 .psd 工程</option>
-            <option value="builtin">仅看内置引擎成片</option>
+            <option value="all">全部修图状态 (A+B)</option>
+            <option value="agent_ps">仅看 Ps 引擎 B (.psd)</option>
+            <option value="builtin">仅看 引擎 A (内置极速)</option>
           </select>
           <button className="btn btn-sm" onClick={onToggleBatchMode} title="开启多选以批量导出">
             ☑️ {batchMode ? "退出多选" : "多选"}
@@ -129,7 +131,7 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
       </div>
 
       <div className={`gallery-scroll ${viewMode === "compare" ? "hidden" : ""} ${batchMode ? "batch-mode" : ""}`}>
-        {photos.length === 0 ? (
+        {cards.length === 0 ? (
           <div className="empty-state">
             <div style={{ fontSize: "32px" }}>🔍</div>
             <div style={{ fontSize: "14px", fontWeight: 600, color: "var(--text-primary)" }}>当前视图暂无照片</div>
@@ -142,21 +144,28 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
           </div>
         ) : (
           <div className={viewMode === "grid" ? "uniform-grid" : "masonry-grid"}>
-            {photos.map((photo) => {
+            {cards.map((card) => {
+              const { photo } = card;
               const filename = getFilename(photo.original_path);
               const fmt = photo.camera_info?.format || filename.split(".").pop()?.toUpperCase() || "IMG";
               const isRaw = Boolean(photo.camera_info?.is_raw);
-              const isSelected = photo.id === selectedPhotoId;
-              const isChecked = batchSelectedIds.has(photo.id);
-              const presetObj = presets.find((p) => p.id === photo.active_preset);
-              const presetLabel = photo.grading_json?.skip_artistic_grading
-                ? "免艺术滤镜"
-                : presetObj?.name || photo.active_preset;
+              const isSelected = card.key === selectedCardKey;
+              const isChecked = batchSelectedKeys.has(card.key);
+              const presetObj = presets.find((p) => p.id === card.presetId);
+              const presetLabel =
+                card.engine === null
+                  ? "未生成成品"
+                  : card.gradingJson?.skip_artistic_grading
+                    ? "免艺术滤镜"
+                    : presetObj?.name || card.presetId;
               const matchScore = searchScores?.[photo.id];
+              const imgUrl = card.render
+                ? getPhotoFileUrl(photo.id, "render", card.updatedAt, card.engine ?? undefined)
+                : getPhotoFileUrl(photo.id, "thumb", photo.updated_at);
 
               return (
                 <div
-                  key={photo.id}
+                  key={card.key}
                   className={`photo-card ${isSelected ? "selected" : ""} ${
                     draggingPhotoId === photo.id ? "dragging" : ""
                   }`}
@@ -167,13 +176,13 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                     e.dataTransfer.effectAllowed = "move";
                   }}
                   onDragEnd={() => setDraggingPhotoId(null)}
-                  onClick={() => onSelectPhoto(photo.id)}
-                  onDoubleClick={() => onDoubleClickPhoto(photo.id)}
+                  onClick={() => onSelectCard(card)}
+                  onDoubleClick={() => onDoubleClickCard(card)}
                 >
                   <div className="photo-thumb-wrap">
                     <img
                       className="photo-thumb-img"
-                      src={getPhotoFileUrl(photo.id, "render", photo.updated_at)}
+                      src={imgUrl}
                       alt={filename}
                       loading="lazy"
                       draggable={false}
@@ -181,7 +190,11 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                     <div className="card-badges-top">
                       <div className="badge-group">
                         <span className={`mini-badge ${isRaw ? "raw" : ""}`}>{fmt}</span>
-                        {photo.active_engine === "agent_ps" && <span className="mini-badge ps">PS .psd</span>}
+                        {card.engine === "agent_ps" && (
+                          <span className="mini-badge ps">Ps 引擎 B{card.psdPath ? " · .psd" : ""}</span>
+                        )}
+                        {card.engine === "builtin" && <span className="mini-badge engine-a">⚡ 引擎 A</span>}
+                        {card.engine === null && <span className="mini-badge raw-only">原图 · 无成品</span>}
                         {photo.category === pendingFolderName && (
                           <span className="mini-badge warn">{Math.round(photo.confidence * 100)}%</span>
                         )}
@@ -193,7 +206,7 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                         className={`card-check ${isChecked ? "checked" : ""}`}
                         onClick={(e) => {
                           e.stopPropagation();
-                          onToggleBatchCheck(photo.id);
+                          onToggleBatchCheck(card.key);
                         }}
                         title="勾选加入批量导出"
                       >
@@ -206,10 +219,20 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                         className="card-action-btn"
                         onClick={(e) => {
                           e.stopPropagation();
-                          onDoubleClickPhoto(photo.id);
+                          onDoubleClickCard(card);
                         }}
                       >
                         ◧ 滑动对比
+                      </button>
+                      <button
+                        className="card-action-btn danger"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onRequestDeleteCard(card);
+                        }}
+                        title="删除该生成成品或照片"
+                      >
+                        🗑 删除
                       </button>
                     </div>
                   </div>

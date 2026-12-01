@@ -3,7 +3,9 @@ import { api } from "../services/api";
 import type {
   AppConfig,
   CategoryRule,
+  EngineType,
   EnvCheckReport,
+  GalleryCardItem,
   PhotoRecord,
   PresetCard,
   ProtocolResponse,
@@ -427,19 +429,20 @@ export const BatchExportModal: React.FC<{
 export const ProtocolModal: React.FC<{
   open: boolean;
   photo: PhotoRecord | null;
+  engine?: EngineType | null;
   onClose: () => void;
   onCopy: (msg: string) => void;
-}> = ({ open, photo, onClose, onCopy }) => {
+}> = ({ open, photo, engine, onClose, onCopy }) => {
   const [tab, setTab] = useState<"json" | "jsx">("json");
   const [protocol, setProtocol] = useState<ProtocolResponse | null>(null);
 
   useEffect(() => {
     if (!open || !photo) return;
     api
-      .getPhotoProtocol(photo.id)
+      .getPhotoProtocol(photo.id, engine ?? undefined)
       .then(setProtocol)
       .catch(() => setProtocol(null));
-  }, [open, photo?.id, photo?.updated_at]);
+  }, [open, photo?.id, engine, photo?.updated_at]);
 
   if (!open) return null;
 
@@ -580,6 +583,104 @@ export const WorkspaceTreeModal: React.FC<{
             原图保持只读，缩略图、成片、SQLite 均隔离存放于 `.pixelflow/`
           </span>
           <button className="btn btn-primary" onClick={onClose}>关闭</button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* --------------------------------------------------------------------------
+ * Modal 6: Delete Render Variant or Full Photo (with Original Disk Option)
+ * -------------------------------------------------------------------------- */
+export const DeleteConfirmModal: React.FC<{
+  card: GalleryCardItem | null;
+  isDeleting: boolean;
+  onClose: () => void;
+  onDeleteRenderOnly: (photoId: string, engine: EngineType) => void;
+  onDeletePhoto: (photoId: string, deleteOriginal: boolean) => void;
+}> = ({ card, isDeleting, onClose, onDeleteRenderOnly, onDeletePhoto }) => {
+  if (!card) return null;
+
+  const { photo, engine } = card;
+  const filename = photo.original_path.split("/").pop() || photo.original_path;
+  const engineLabel =
+    engine === "agent_ps" ? "Ps 引擎 B (.psd + 预览)" : engine === "builtin" ? "引擎 A (内置成品)" : "无生成成品";
+
+  return (
+    <div className="modal-backdrop open" onClick={(e) => e.target === e.currentTarget && !isDeleting && onClose()}>
+      <div className="modal">
+        <div className="modal-header">
+          <div className="modal-title">
+            <span>🗑 删除确认</span>
+            <span className={`mini-badge ${engine === "agent_ps" ? "ps" : engine === "builtin" ? "engine-a" : "raw-only"}`}>
+              {engineLabel}
+            </span>
+          </div>
+          <button className="modal-close" onClick={onClose} disabled={isDeleting}>
+            ×
+          </button>
+        </div>
+
+        <div className="modal-body">
+          <div className="check-card">
+            <div>
+              <div style={{ fontWeight: 600 }}>{filename}</div>
+              <div style={{ fontSize: "11.5px", color: "var(--text-secondary)", marginTop: "2px" }}>
+                原图路径：<code>{photo.original_path}</code>
+              </div>
+            </div>
+            <span className="mini-badge">{photo.category}</span>
+          </div>
+
+          <div style={{ fontSize: "12px", color: "var(--text-secondary)", lineHeight: 1.6 }}>
+            {engine !== null ? (
+              <>
+                你可以选择<strong>仅删除当前引擎的生成成品</strong>（仅移除 `.pixelflow/` 内的渲染图
+                {engine === "agent_ps" ? "与 .psd/.jsx 工程文件" : ""}，磁盘原图及其他引擎成品均保留），
+                或者<strong>连同本地原图一起彻底删除</strong>。
+              </>
+            ) : (
+              <>该照片当前没有任何已生成的调色成品。你可以仅将其移出图库索引，或连同本地磁盘上的原始文件一起彻底删除。</>
+            )}
+          </div>
+        </div>
+
+        <div className="modal-footer" style={{ flexWrap: "wrap", gap: "8px" }}>
+          <button className="btn" onClick={onClose} disabled={isDeleting}>
+            取消
+          </button>
+          <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+            {engine !== null ? (
+              <button
+                className="btn btn-primary"
+                disabled={isDeleting}
+                onClick={() => onDeleteRenderOnly(photo.id, engine)}
+              >
+                {isDeleting ? "处理中..." : `仅删除「${engine === "agent_ps" ? "引擎 B" : "引擎 A"}」成品（保留原图）`}
+              </button>
+            ) : (
+              <button
+                className="btn btn-primary"
+                disabled={isDeleting}
+                onClick={() => onDeletePhoto(photo.id, false)}
+              >
+                {isDeleting ? "处理中..." : "移出图库索引（保留原图）"}
+              </button>
+            )}
+            <button
+              className="btn"
+              style={{
+                background: "rgba(220, 38, 38, 0.22)",
+                borderColor: "rgba(239, 68, 68, 0.65)",
+                color: "#fca5a5",
+              }}
+              disabled={isDeleting}
+              onClick={() => onDeletePhoto(photo.id, true)}
+              title="将从 SQLite 图库、.pixelflow 衍生目录以及磁盘原图目录中永久删除该照片"
+            >
+              {isDeleting ? "删除中..." : "⚠️ 彻底删除原图与全部记录"}
+            </button>
+          </div>
         </div>
       </div>
     </div>

@@ -1,21 +1,21 @@
 import React, { useEffect, useRef, useState } from "react";
 import { api, getPhotoFileUrl } from "../services/api";
-import type { HistogramResponse, PhotoRecord } from "../types/pixelflow";
+import type { GalleryCardItem, HistogramResponse } from "../types/pixelflow";
 
 interface CompareViewProps {
-  photos: PhotoRecord[];
-  selectedPhoto: PhotoRecord | null;
+  cards: GalleryCardItem[];
+  selectedCard: GalleryCardItem | null;
   spacePeek: boolean;
-  onSelectPhoto: (id: string) => void;
+  onSelectCard: (card: GalleryCardItem) => void;
   onBackToGrid: () => void;
   onSetSpacePeek: (val: boolean) => void;
 }
 
 export const CompareView: React.FC<CompareViewProps> = ({
-  photos,
-  selectedPhoto,
+  cards,
+  selectedCard,
   spacePeek,
-  onSelectPhoto,
+  onSelectCard,
   onBackToGrid,
   onSetSpacePeek,
 }) => {
@@ -25,6 +25,8 @@ export const CompareView: React.FC<CompareViewProps> = ({
   const frameRef = useRef<HTMLDivElement>(null);
   const histCanvasRef = useRef<HTMLCanvasElement>(null);
 
+  const selectedPhoto = selectedCard?.photo ?? null;
+
   useEffect(() => {
     if (!selectedPhoto) {
       setHistogram(null);
@@ -32,7 +34,7 @@ export const CompareView: React.FC<CompareViewProps> = ({
     }
     let cancelled = false;
     api
-      .getHistogram(selectedPhoto.id)
+      .getHistogram(selectedPhoto.id, selectedCard?.engine ?? undefined)
       .then((res) => {
         if (!cancelled) setHistogram(res);
       })
@@ -42,7 +44,7 @@ export const CompareView: React.FC<CompareViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [selectedPhoto?.id, selectedPhoto?.updated_at]);
+  }, [selectedPhoto?.id, selectedCard?.engine, selectedCard?.updatedAt]);
 
   useEffect(() => {
     const canvas = histCanvasRef.current;
@@ -156,7 +158,16 @@ export const CompareView: React.FC<CompareViewProps> = ({
           >
             <img
               className="compare-img"
-              src={getPhotoFileUrl(selectedPhoto.id, "render", selectedPhoto.updated_at)}
+              src={
+                selectedCard?.render
+                  ? getPhotoFileUrl(
+                      selectedPhoto.id,
+                      "render",
+                      selectedCard.updatedAt,
+                      selectedCard.engine ?? undefined
+                    )
+                  : getPhotoFileUrl(selectedPhoto.id, "original_preview", selectedPhoto.id)
+              }
               alt="调色成片"
               draggable={false}
             />
@@ -175,7 +186,12 @@ export const CompareView: React.FC<CompareViewProps> = ({
             )}
             <div className="compare-tag left">无损原图 (只读)</div>
             <div className="compare-tag right" style={{ opacity: spacePeek ? 0.25 : 1 }}>
-              {selectedPhoto.grading_json?.preset_name || selectedPhoto.active_preset}
+              {selectedCard?.engine === "agent_ps"
+                ? "Ps 引擎 B · "
+                : selectedCard?.engine === "builtin"
+                  ? "⚡ 引擎 A · "
+                  : ""}
+              {selectedCard?.gradingJson?.preset_name || selectedCard?.presetId || "原图"}
             </div>
             <div className={`space-peek-banner ${spacePeek ? "active" : ""}`}>
               👁️ 正在对比无损原图 (松开 Space 返回成片)
@@ -211,13 +227,22 @@ export const CompareView: React.FC<CompareViewProps> = ({
       </div>
 
       <div className="filmstrip">
-        {photos.map((p) => (
+        {cards.map((card) => (
           <div
-            key={p.id}
-            className={`filmstrip-item ${p.id === selectedPhoto?.id ? "active" : ""}`}
-            onClick={() => onSelectPhoto(p.id)}
+            key={card.key}
+            className={`filmstrip-item ${card.key === selectedCard?.key ? "active" : ""}`}
+            onClick={() => onSelectCard(card)}
+            title={`${card.photo.original_path} (${card.engine === "agent_ps" ? "Ps 引擎 B" : card.engine === "builtin" ? "引擎 A" : "原图"})`}
           >
-            <img src={getPhotoFileUrl(p.id, "thumb", p.updated_at)} alt={p.original_path} loading="lazy" />
+            <img
+              src={
+                card.render
+                  ? getPhotoFileUrl(card.photo.id, "render", card.updatedAt, card.engine ?? undefined)
+                  : getPhotoFileUrl(card.photo.id, "thumb", card.photo.updated_at)
+              }
+              alt={card.photo.original_path}
+              loading="lazy"
+            />
           </div>
         ))}
       </div>

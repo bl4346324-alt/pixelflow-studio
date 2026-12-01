@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 MIGRATIONS: dict[int, str] = {
     1: """
@@ -46,7 +46,25 @@ MIGRATIONS: dict[int, str] = {
     CREATE INDEX IF NOT EXISTS idx_photos_year_month ON photos(year_month);
     CREATE INDEX IF NOT EXISTS idx_photos_exif_taken ON photos(exif_taken_at DESC);
     CREATE INDEX IF NOT EXISTS idx_photos_hidden ON photos(is_hidden_timeline);
-    """
+    """,
+    2: """
+    CREATE TABLE IF NOT EXISTS photo_renders (
+        id TEXT PRIMARY KEY,
+        photo_id TEXT NOT NULL,
+        engine TEXT NOT NULL,
+        preset_id TEXT NOT NULL,
+        grading_json TEXT NOT NULL,
+        render_path TEXT NOT NULL,
+        psd_path TEXT,
+        jsx_path TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(photo_id, engine),
+        FOREIGN KEY(photo_id) REFERENCES photos(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_photo_renders_photo ON photo_renders(photo_id);
+    """,
 }
 
 
@@ -94,10 +112,116 @@ class Database:
             for version in sorted(MIGRATIONS):
                 if version not in applied:
                     conn.executescript(MIGRATIONS[version])
+                    if version == 2:
+                        self._backfill_photo_renders(conn)
                     conn.execute(
                         "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?)",
                         (version, utc_now_iso()),
                     )
+
+    @staticmethod
+    def _backfill_photo_renders(conn: sqlite3.Connection) -> None:
+        rows = conn.execute(
+            """
+            SELECT id, active_engine, active_preset, grading_json, render_path, psd_path, created_at, updated_at
+            FROM photos
+            WHERE render_path != ''
+            """
+        ).fetchall()
+        for row in rows:
+            engine = row["active_engine"] or "builtin"
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO photo_renders (
+                    id, photo_id, engine, preset_id, grading_json,
+                    render_path, psd_path, jsx_path, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    f"{row['id']}:{engine}",
+                    row["id"],
+                    engine,
+                    row["active_preset"],
+                    row["grading_json"],
+                    row["render_path"],
+                    row["psd_path"] if engine == "agent_ps" else None,
+                    None,
+                    row["created_at"],
+                    row["updated_at"],
+                ),
+            )
+
+    @staticmethod
+    def _render_row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+        d = dict(row)
+        try:
+            d["grading_json"] = json.loads(d.get("grading_json") or "{}")
+        except json.JSONDecodeError:
+            d["grading_json"] = {}
+        return d
+
+    @classmethod
+    def _attach_renders(cls, conn: sqlite3.Connection, photos: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if not photos:
+            return photos
+        ids = [p["id"] for p in photos]
+        placeholders = ",".join("?" for _ in ids)
+        rows = conn.execute(
+            f"""
+            SELECT * FROM photo_renders
+            WHERE photo_id IN ({placeholders})
+            ORDER BY CASE engine WHEN 'builtin' THEN 0 ELSE 1 END, updated_at DESC
+            """,
+            ids,
+        ).fetchall()
+        grouped: dict[str, list[dict[str, Any]]] = {pid: [] for pid in ids}
+        for row in rows:
+            grouped.setdefault(row["photo_id"], []).append(cls._render_row_to_dict(row))
+        for p in photos:
+            p["renders"] = grouped.get(p["id"], [])
+        return photos
+
+    @staticmethod
+    def _upsert_render_row(
+        conn: sqlite3.Connection,
+        *,
+        photo_id: str,
+        engine: str,
+        preset_id: str,
+        grading_json_str: str,
+        render_path: str,
+        psd_path: str | None = None,
+        jsx_path: str | None = None,
+        now: str,
+    ) -> None:
+        render_id = f"{photo_id}:{engine}"
+        conn.execute(
+            """
+            INSERT INTO photo_renders (
+                id, photo_id, engine, preset_id, grading_json,
+                render_path, psd_path, jsx_path, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(photo_id, engine) DO UPDATE SET
+                preset_id = excluded.preset_id,
+                grading_json = excluded.grading_json,
+                render_path = excluded.render_path,
+                psd_path = COALESCE(excluded.psd_path, photo_renders.psd_path),
+                jsx_path = COALESCE(excluded.jsx_path, photo_renders.jsx_path),
+                updated_at = excluded.updated_at
+            """,
+            (
+                render_id,
+                photo_id,
+                engine,
+                preset_id,
+                grading_json_str,
+                render_path,
+                psd_path,
+                jsx_path,
+                now,
+                now,
+            ),
+        )
 
     @staticmethod
     def _row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
@@ -121,14 +245,22 @@ class Database:
     def get_photo(self, photo_id: str) -> dict[str, Any] | None:
         with self.connection() as conn:
             row = conn.execute("SELECT * FROM photos WHERE id = ?", (photo_id,)).fetchone()
-            return self._row_to_dict(row)
+            photo = self._row_to_dict(row)
+            if photo is None:
+                return None
+            self._attach_renders(conn, [photo])
+            return photo
 
     def get_photo_by_original_path(self, original_path: str) -> dict[str, Any] | None:
         with self.connection() as conn:
             row = conn.execute(
                 "SELECT * FROM photos WHERE original_path = ?", (original_path,)
             ).fetchone()
-            return self._row_to_dict(row)
+            photo = self._row_to_dict(row)
+            if photo is None:
+                return None
+            self._attach_renders(conn, [photo])
+            return photo
 
     def exists(self, photo_id: str) -> bool:
         with self.connection() as conn:
@@ -203,6 +335,17 @@ class Database:
                     now,
                 ),
             )
+            self._upsert_render_row(
+                conn,
+                photo_id=record["id"],
+                engine=record.get("active_engine", "builtin"),
+                preset_id=record["active_preset"],
+                grading_json_str=grading_str,
+                render_path=record["render_path"],
+                psd_path=record.get("psd_path"),
+                jsx_path=record.get("jsx_path"),
+                now=now,
+            )
         result = self.get_photo(record["id"])
         assert result is not None
         return result
@@ -233,8 +376,11 @@ class Database:
             where_clauses.append("year_month = ?")
             params.append(year_month)
         if engine is not None:
-            where_clauses.append("active_engine = ?")
-            params.append(engine)
+            where_clauses.append(
+                "(EXISTS (SELECT 1 FROM photo_renders pr WHERE pr.photo_id = photos.id AND pr.engine = ?)"
+                " OR (NOT EXISTS (SELECT 1 FROM photo_renders pr2 WHERE pr2.photo_id = photos.id) AND active_engine = ?))"
+            )
+            params.extend([engine, engine])
 
         where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
 
@@ -251,7 +397,9 @@ class Database:
                 """,
                 [*params, limit, offset],
             ).fetchall()
-        return [self._row_to_dict(r) for r in rows if r is not None], int(total)
+            items = [self._row_to_dict(r) for r in rows if r is not None]
+            self._attach_renders(conn, [item for item in items if item is not None])
+        return [item for item in items if item is not None], int(total)
 
     def get_sidebar_stats(self) -> dict[str, Any]:
         """聚合左侧边栏所需统计数据（全部照片、年月分布、各场景分类角标、待确认、截图/文档）。"""
@@ -297,6 +445,7 @@ class Database:
         confidence: float | None = None,
     ) -> dict[str, Any]:
         now = utc_now_iso()
+        grading_str = json.dumps(grading_json, ensure_ascii=False)
         with self.connection() as conn:
             if confidence is None:
                 conn.execute(
@@ -318,7 +467,7 @@ class Database:
                         1 if is_hidden_timeline else 0,
                         active_preset,
                         active_engine,
-                        json.dumps(grading_json, ensure_ascii=False),
+                        grading_str,
                         render_path,
                         now,
                         photo_id,
@@ -346,12 +495,21 @@ class Database:
                         1 if is_hidden_timeline else 0,
                         active_preset,
                         active_engine,
-                        json.dumps(grading_json, ensure_ascii=False),
+                        grading_str,
                         render_path,
                         now,
                         photo_id,
                     ),
                 )
+            self._upsert_render_row(
+                conn,
+                photo_id=photo_id,
+                engine=active_engine,
+                preset_id=active_preset,
+                grading_json_str=grading_str,
+                render_path=render_path,
+                now=now,
+            )
         updated = self.get_photo(photo_id)
         if updated is None:
             raise KeyError(f"Photo not found: {photo_id}")
@@ -366,8 +524,10 @@ class Database:
         grading_json: dict[str, Any],
         render_path: str,
         psd_path: str | None = None,
+        jsx_path: str | None = None,
     ) -> dict[str, Any]:
         now = utc_now_iso()
+        grading_str = json.dumps(grading_json, ensure_ascii=False)
         with self.connection() as conn:
             conn.execute(
                 """
@@ -383,17 +543,107 @@ class Database:
                 (
                     active_preset,
                     active_engine,
-                    json.dumps(grading_json, ensure_ascii=False),
+                    grading_str,
                     render_path,
                     psd_path,
                     now,
                     photo_id,
                 ),
             )
+            self._upsert_render_row(
+                conn,
+                photo_id=photo_id,
+                engine=active_engine,
+                preset_id=active_preset,
+                grading_json_str=grading_str,
+                render_path=render_path,
+                psd_path=psd_path,
+                jsx_path=jsx_path,
+                now=now,
+            )
         updated = self.get_photo(photo_id)
         if updated is None:
             raise KeyError(f"Photo not found: {photo_id}")
         return updated
+
+    def get_render(self, photo_id: str, engine: str) -> dict[str, Any] | None:
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM photo_renders WHERE photo_id = ? AND engine = ?",
+                (photo_id, engine),
+            ).fetchone()
+            return self._render_row_to_dict(row) if row is not None else None
+
+    def delete_render(
+        self,
+        photo_id: str,
+        engine: str,
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        now = utc_now_iso()
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM photo_renders WHERE photo_id = ? AND engine = ?",
+                (photo_id, engine),
+            ).fetchone()
+            if row is None:
+                return None, self.get_photo(photo_id)
+            deleted = self._render_row_to_dict(row)
+            conn.execute(
+                "DELETE FROM photo_renders WHERE photo_id = ? AND engine = ?",
+                (photo_id, engine),
+            )
+            remaining = conn.execute(
+                """
+                SELECT * FROM photo_renders
+                WHERE photo_id = ?
+                ORDER BY updated_at DESC
+                """,
+                (photo_id,),
+            ).fetchall()
+            if remaining:
+                fb = remaining[0]
+                conn.execute(
+                    """
+                    UPDATE photos SET
+                        active_engine = ?,
+                        active_preset = ?,
+                        grading_json = ?,
+                        render_path = ?,
+                        psd_path = CASE WHEN ? = 'agent_ps' THEN NULL ELSE psd_path END,
+                        updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        fb["engine"],
+                        fb["preset_id"],
+                        fb["grading_json"],
+                        fb["render_path"],
+                        engine,
+                        now,
+                        photo_id,
+                    ),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE photos SET
+                        render_path = '',
+                        psd_path = CASE WHEN ? = 'agent_ps' THEN NULL ELSE psd_path END,
+                        updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (engine, now, photo_id),
+                )
+        return deleted, self.get_photo(photo_id)
+
+    def delete_photo(self, photo_id: str) -> dict[str, Any] | None:
+        photo = self.get_photo(photo_id)
+        if photo is None:
+            return None
+        with self.connection() as conn:
+            conn.execute("DELETE FROM photo_renders WHERE photo_id = ?", (photo_id,))
+            conn.execute("DELETE FROM photos WHERE id = ?", (photo_id,))
+        return photo
 
     def update_photo_metadata(
         self,
@@ -437,9 +687,16 @@ class Database:
                 f"SELECT * FROM photos WHERE embedding IS NOT NULL {where} ORDER BY exif_taken_at DESC"
             ).fetchall()
         results: list[tuple[dict[str, Any], bytes]] = []
+        metas: list[dict[str, Any]] = []
+        blobs: list[bytes] = []
         for row in rows:
             blob = row["embedding"]
             meta = self._row_to_dict(row)
             if meta is not None and blob:
-                results.append((meta, blob))
+                metas.append(meta)
+                blobs.append(blob)
+        with self.connection() as conn:
+            self._attach_renders(conn, metas)
+        for meta, blob in zip(metas, blobs):
+            results.append((meta, blob))
         return results

@@ -5,6 +5,7 @@ import { InspectorPanel } from "../components/InspectorPanel";
 import {
   BatchExportModal,
   CategoryConfigModal,
+  DeleteConfirmModal,
   EnvCheckModal,
   ProtocolModal,
   WorkspaceTreeModal,
@@ -16,6 +17,7 @@ import type {
   AppConfig,
   EngineType,
   EnvCheckReport,
+  GalleryCardItem,
   GradingParams,
   HealthResponse,
   PhotoRecord,
@@ -46,15 +48,17 @@ export const WorkspacePage: React.FC = () => {
   const [searchLatencyMs, setSearchLatencyMs] = useState<number | null>(null);
 
   const [viewMode, setViewMode] = useState<ViewMode>("masonry");
-  const [selectedPhotoId, setSelectedPhotoId] = useState<string | null>(null);
+  const [selectedCardKey, setSelectedCardKey] = useState<string | null>(null);
   const [batchMode, setBatchMode] = useState(false);
-  const [batchSelectedIds, setBatchSelectedIds] = useState<Set<string>>(new Set());
+  const [batchSelectedKeys, setBatchSelectedKeys] = useState<Set<string>>(new Set());
   const [spacePeek, setSpacePeek] = useState(false);
 
   const [isScanning, setIsScanning] = useState(false);
   const [isGrading, setIsGrading] = useState(false);
   const [psRunning, setPsRunning] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [deleteModalCard, setDeleteModalCard] = useState<GalleryCardItem | null>(null);
   const [renderElapsedMs, setRenderElapsedMs] = useState<number | null>(null);
   const [statusLastAction, setStatusLastAction] = useState("就绪：双击照片进入滑动对比视图");
 
@@ -104,9 +108,6 @@ export const WorkspacePage: React.FC = () => {
         }
         setSearchScores(scores);
         setPhotos(items);
-        if (items.length > 0 && !items.some((p) => p.id === selectedPhotoId)) {
-          setSelectedPhotoId(items[0].id);
-        }
         return;
       } catch (err) {
         pushToast("语义搜图失败", String(err), "warn");
@@ -130,11 +131,7 @@ export const WorkspacePage: React.FC = () => {
 
     const res = await api.listPhotos(queryParams);
     setPhotos(res.items);
-    setSelectedPhotoId((cur) => {
-      if (cur && res.items.some((p) => p.id === cur)) return cur;
-      return res.items[0]?.id ?? null;
-    });
-  }, [activeScope, activeMonth, engineFilter, searchQuery, selectedPhotoId, pushToast]);
+  }, [activeScope, activeMonth, engineFilter, searchQuery, pushToast]);
 
   useEffect(() => {
     loadMetadata().catch((err) => {
@@ -170,7 +167,9 @@ export const WorkspacePage: React.FC = () => {
         evt.type === "photos.batch_graded" ||
         evt.type === "photo.metadata_updated" ||
         evt.type === "photos.metadata_refreshed" ||
-        evt.type === "photos.reclassified"
+        evt.type === "photos.reclassified" ||
+        evt.type === "photo.render_deleted" ||
+        evt.type === "photo.deleted"
       ) {
         loadMetadata().catch(() => {});
         loadPhotos().catch(() => {});
@@ -216,7 +215,61 @@ export const WorkspacePage: React.FC = () => {
     };
   }, [loadMetadata, loadPhotos, pushToast]);
 
-  // 键盘快捷键：Space 按住看原图，左右键切换照片
+  const galleryCards = useMemo<GalleryCardItem[]>(() => {
+    const list: GalleryCardItem[] = [];
+    for (const photo of photos) {
+      const renders = photo.renders;
+      if (renders && renders.length > 0) {
+        for (const r of renders) {
+          if (engineFilter !== "all" && r.engine !== engineFilter) continue;
+          list.push({
+            key: `${photo.id}:${r.engine}`,
+            photo,
+            render: r,
+            engine: r.engine,
+            presetId: r.preset_id,
+            gradingJson: r.grading_json,
+            psdPath: r.psd_path,
+            updatedAt: r.updated_at,
+          });
+        }
+      } else if (photo.render_path) {
+        if (engineFilter === "all" || engineFilter === photo.active_engine) {
+          list.push({
+            key: `${photo.id}:${photo.active_engine}`,
+            photo,
+            render: null,
+            engine: photo.active_engine,
+            presetId: photo.active_preset,
+            gradingJson: photo.grading_json,
+            psdPath: photo.active_engine === "agent_ps" ? photo.psd_path : null,
+            updatedAt: photo.updated_at,
+          });
+        }
+      } else if (engineFilter === "all") {
+        list.push({
+          key: `${photo.id}:original`,
+          photo,
+          render: null,
+          engine: null,
+          presetId: photo.active_preset,
+          gradingJson: photo.grading_json,
+          psdPath: null,
+          updatedAt: photo.updated_at,
+        });
+      }
+    }
+    return list;
+  }, [photos, engineFilter]);
+
+  const selectedCard = useMemo(
+    () => galleryCards.find((c) => c.key === selectedCardKey) || galleryCards[0] || null,
+    [galleryCards, selectedCardKey]
+  );
+
+  const selectedPhoto = selectedCard?.photo || null;
+
+  // 键盘快捷键：Space 按住看原图，左右键切换照片卡片
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (document.activeElement as HTMLElement | null)?.tagName;
@@ -226,16 +279,21 @@ export const WorkspacePage: React.FC = () => {
         e.preventDefault();
         setSpacePeek(true);
       } else if (e.code === "ArrowRight" || e.code === "ArrowLeft") {
-        if (!photos.length) return;
-        const idx = photos.findIndex((p) => p.id === selectedPhotoId);
-        const nextIdx = e.code === "ArrowRight" ? (idx + 1) % photos.length : (idx - 1 + photos.length) % photos.length;
-        setSelectedPhotoId(photos[nextIdx].id);
+        if (!galleryCards.length) return;
+        const idx = galleryCards.findIndex((c) => c.key === selectedCard?.key);
+        const safeIdx = idx >= 0 ? idx : 0;
+        const nextIdx =
+          e.code === "ArrowRight"
+            ? (safeIdx + 1) % galleryCards.length
+            : (safeIdx - 1 + galleryCards.length) % galleryCards.length;
+        setSelectedCardKey(galleryCards[nextIdx].key);
       } else if (e.key === "Escape") {
         setModalEnvOpen(false);
         setModalCategoryOpen(false);
         setModalExportOpen(false);
         setModalProtocolOpen(false);
         setModalTreeOpen(false);
+        if (!isDeleting) setDeleteModalCard(null);
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
@@ -247,19 +305,14 @@ export const WorkspacePage: React.FC = () => {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
     };
-  }, [viewMode, photos, selectedPhotoId]);
-
-  const selectedPhoto = useMemo(
-    () => photos.find((p) => p.id === selectedPhotoId) || photos[0] || null,
-    [photos, selectedPhotoId]
-  );
+  }, [viewMode, galleryCards, selectedCard?.key, isDeleting]);
 
   const stageTitle = useMemo(() => {
-    if (searchQuery.trim()) return `语义检索：“${searchQuery.trim()}” (${photos.length} 条)`;
+    if (searchQuery.trim()) return `语义检索：“${searchQuery.trim()}” (${galleryCards.length} 项)`;
     if (activeMonth) return `${activeMonth} 时间轴`;
     if (activeScope === "all_main") return "全部照片";
     return activeScope;
-  }, [searchQuery, photos.length, activeMonth, activeScope]);
+  }, [searchQuery, galleryCards.length, activeMonth, activeScope]);
 
   const handleUploadFiles = async (files: FileList) => {
     setIsScanning(true);
@@ -308,6 +361,7 @@ export const WorkspacePage: React.FC = () => {
       });
       setRenderElapsedMs(performance.now() - t0);
       setPhotos((prev) => prev.map((p) => (p.id === res.photo.id ? res.photo : p)));
+      setSelectedCardKey(`${res.photo.id}:${res.engine_used}`);
       if (res.fallback_triggered) {
         pushToast("FR-303 自动降级至引擎 A", `原因：${res.fallback_reason}`, "warn");
       } else {
@@ -334,6 +388,7 @@ export const WorkspacePage: React.FC = () => {
       });
       setRenderElapsedMs(performance.now() - t0);
       setPhotos((prev) => prev.map((p) => (p.id === res.photo.id ? res.photo : p)));
+      setSelectedCardKey(`${res.photo.id}:${res.engine_used}`);
     } catch (err) {
       pushToast("参数微调失败", String(err), "error");
     } finally {
@@ -341,10 +396,69 @@ export const WorkspacePage: React.FC = () => {
     }
   };
 
-  const exportTargetIds = useMemo(() => {
-    if (batchSelectedIds.size > 0) return Array.from(batchSelectedIds);
-    return photos.filter((p) => !p.is_hidden_timeline).map((p) => p.id);
-  }, [batchSelectedIds, photos]);
+  const handleDeleteRenderOnly = async (photoId: string, engine: EngineType) => {
+    setIsDeleting(true);
+    try {
+      const res = await api.deletePhotoRender(photoId, engine);
+      if (res.photo) {
+        setPhotos((prev) => prev.map((p) => (p.id === res.photo!.id ? res.photo! : p)));
+      }
+      setBatchSelectedKeys((prev) => {
+        const next = new Set(prev);
+        next.delete(`${photoId}:${engine}`);
+        return next;
+      });
+      setDeleteModalCard(null);
+      await loadMetadata();
+      const label = engine === "agent_ps" ? "Ps 引擎 B" : "引擎 A";
+      setStatusLastAction(`已删除 ${label} 成品（原图保持只读）`);
+      pushToast("成品已删除", `已移除该照片的「${label}」生成结果，原始照片完好保留。`, "info");
+    } catch (err) {
+      pushToast("删除失败", String(err), "error");
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
+  const handleDeletePhoto = async (photoId: string, deleteOriginal: boolean) => {
+    setIsDeleting(true);
+    try {
+      await api.deletePhoto(photoId, deleteOriginal);
+      setPhotos((prev) => prev.filter((p) => p.id !== photoId));
+      setBatchSelectedKeys((prev) => {
+        const next = new Set<string>();
+        for (const key of prev) {
+          if (!key.startsWith(`${photoId}:`)) next.add(key);
+        }
+        return next;
+      });
+      setDeleteModalCard(null);
+      await loadMetadata();
+      setStatusLastAction(deleteOriginal ? "已彻底删除照片与磁盘原图" : "已将照片移出图库索引");
+      pushToast(
+        deleteOriginal ? "照片已彻底删除" : "已移出图库索引",
+        deleteOriginal ? "已从图库记录、缓存与磁盘中删除原图及所有版本。" : "已清理图库索引与衍生文件，磁盘原图保留。",
+        "info"
+      );
+    } catch (err) {
+      pushToast("删除失败", String(err), "error");
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
+  const exportTargets = useMemo(() => {
+    if (batchSelectedKeys.size > 0) {
+      return galleryCards
+        .filter((c) => batchSelectedKeys.has(c.key))
+        .map((c) => ({ photo_id: c.photo.id, engine: c.engine }));
+    }
+    return galleryCards
+      .filter((c) => !c.photo.is_hidden_timeline)
+      .map((c) => ({ photo_id: c.photo.id, engine: c.engine }));
+  }, [batchSelectedKeys, galleryCards]);
+
+  const exportTargetIds = useMemo(() => exportTargets.map((t) => t.photo_id), [exportTargets]);
 
   const defaultExportDir = health?.library_root ? `${health.library_root}_Exports` : "~/Desktop/PixelFlow_Export";
 
@@ -369,7 +483,7 @@ export const WorkspacePage: React.FC = () => {
         searchQuery={searchQuery}
         searchLatencyMs={searchLatencyMs}
         envReport={envReport}
-        exportSelectedCount={batchSelectedIds.size}
+        exportSelectedCount={batchSelectedKeys.size}
         isScanning={isScanning}
         onSearchChange={setSearchQuery}
         onClearSearch={() => setSearchQuery("")}
@@ -402,45 +516,46 @@ export const WorkspacePage: React.FC = () => {
         {viewMode === "compare" ? (
           <section className="center-stage">
             <CompareView
-              photos={photos}
-              selectedPhoto={selectedPhoto}
+              cards={galleryCards}
+              selectedCard={selectedCard}
               spacePeek={spacePeek}
-              onSelectPhoto={setSelectedPhotoId}
+              onSelectCard={(card) => setSelectedCardKey(card.key)}
               onBackToGrid={() => setViewMode("masonry")}
               onSetSpacePeek={setSpacePeek}
             />
           </section>
         ) : (
           <GalleryView
-            photos={photos}
+            cards={galleryCards}
             presets={presets}
-            selectedPhotoId={selectedPhoto?.id || null}
+            selectedCardKey={selectedCard?.key || null}
             viewMode={viewMode}
             engineFilter={engineFilter}
             batchMode={batchMode}
-            batchSelectedIds={batchSelectedIds}
+            batchSelectedKeys={batchSelectedKeys}
             stageTitle={stageTitle}
             searchScores={searchScores}
             pendingFolderName={config?.pending_folder || "待确认"}
-            onSelectPhoto={setSelectedPhotoId}
-            onDoubleClickPhoto={(id) => {
-              setSelectedPhotoId(id);
+            onSelectCard={(card) => setSelectedCardKey(card.key)}
+            onDoubleClickCard={(card) => {
+              setSelectedCardKey(card.key);
               setViewMode("compare");
             }}
+            onRequestDeleteCard={(card) => setDeleteModalCard(card)}
             onChangeViewMode={setViewMode}
             onChangeEngineFilter={setEngineFilter}
             onToggleBatchMode={() => {
               setBatchMode((b) => {
-                if (b) setBatchSelectedIds(new Set());
+                if (b) setBatchSelectedKeys(new Set());
                 return !b;
               });
             }}
-            onSelectAllBatch={() => setBatchSelectedIds(new Set(photos.map((p) => p.id)))}
-            onToggleBatchCheck={(id) => {
-              setBatchSelectedIds((prev) => {
+            onSelectAllBatch={() => setBatchSelectedKeys(new Set(galleryCards.map((c) => c.key)))}
+            onToggleBatchCheck={(key) => {
+              setBatchSelectedKeys((prev) => {
                 const next = new Set(prev);
-                if (next.has(id)) next.delete(id);
-                else next.add(id);
+                if (next.has(key)) next.delete(key);
+                else next.add(key);
                 return next;
               });
             }}
@@ -456,6 +571,7 @@ export const WorkspacePage: React.FC = () => {
 
         <InspectorPanel
           photo={selectedPhoto}
+          activeCard={selectedCard}
           categories={config?.categories || []}
           pendingFolderName={config?.pending_folder || "待确认"}
           presets={presets}
@@ -489,7 +605,8 @@ export const WorkspacePage: React.FC = () => {
           onApplyPreset={handleApplyPreset}
           onApplyCustomParams={handleApplyCustomParams}
           onRunPsAgent={() =>
-            selectedPhoto && handleApplyPreset(selectedPhoto.active_preset, "agent_ps", true)
+            selectedPhoto &&
+            handleApplyPreset(selectedCard?.presetId ?? selectedPhoto.active_preset, "agent_ps", true)
           }
           onOpenPsd={(id) =>
             api
@@ -507,10 +624,11 @@ export const WorkspacePage: React.FC = () => {
           onOverrideScreenshot={() => {
             if (!selectedPhoto) return;
             handleApplyCustomParams(
-              { ...selectedPhoto.grading_json, skip_artistic_grading: false },
+              { ...(selectedCard?.gradingJson ?? selectedPhoto.grading_json), skip_artistic_grading: false },
               "builtin"
             );
           }}
+          onRequestDeleteCard={(card) => setDeleteModalCard(card)}
         />
       </main>
 
@@ -626,6 +744,7 @@ export const WorkspacePage: React.FC = () => {
           try {
             const res = await api.exportPhotos({
               photo_ids: opts.photoIds,
+              targets: exportTargets,
               output_dir: opts.outputDir,
               max_dimension: opts.maxDimension,
               jpeg_quality: opts.jpegQuality,
@@ -644,8 +763,19 @@ export const WorkspacePage: React.FC = () => {
       <ProtocolModal
         open={modalProtocolOpen}
         photo={selectedPhoto}
+        engine={selectedCard?.engine}
         onClose={() => setModalProtocolOpen(false)}
         onCopy={(msg) => pushToast("已复制到剪贴板", msg, "success")}
+      />
+
+      <DeleteConfirmModal
+        card={deleteModalCard}
+        isDeleting={isDeleting}
+        onClose={() => {
+          if (!isDeleting) setDeleteModalCard(null);
+        }}
+        onDeleteRenderOnly={handleDeleteRenderOnly}
+        onDeletePhoto={handleDeletePhoto}
       />
 
       <WorkspaceTreeModal
