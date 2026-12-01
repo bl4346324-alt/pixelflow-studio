@@ -1,0 +1,55 @@
+# ==============================================================================
+# PixelFlow Studio .gitignore
+# 忽略测试相册、.pixelflow/ 缓存库、打包产物与超大模型文件
+# ==============================================================================
+
+# --- PixelFlow 本地运行时数据与测试相册 ---
+.pixelflow/
+test_albums/
+test_photos/
+samples/
+*.cube.bak
+
+# --- 大体积 AI 模型权重与二进制资产 (保留目录结构) ---
+backend/assets/models/*.onnx
+backend/assets/models/*.onnx.data
+backend/assets/models/*.pt
+backend/assets/models/*.pth
+backend/assets/models/*.bin
+backend/assets/models/*.safetensors
+!backend/assets/models/.gitkeep
+!backend/assets/luts/.gitkeep
+
+# --- Python 后端环境与打包产物 ---
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+build/
+dist/
+*.egg-info/
+*.spec
+
+# --- Frontend / Node / Tauri 打包产物 ---
+frontend/node_modules/
+frontend/dist/
+frontend/src-tauri/target/
+frontend/src-tauri/binaries/
+frontend/src-tauri/gen/
+*.tsbuildinfo
+
+# --- 数据库、临时文件与系统元数据 ---
+*.db
+*.sqlite
+*.sqlite3
+*.log
+.DS_Store
+Thumbs.db
+.env
+.env.*
+!.env.example

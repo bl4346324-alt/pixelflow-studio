@@ -1,0 +1,6 @@
+{
+  "name": "pixelflow-studio-frontend",
+  "version": "0.1.0",
+  "private": true,
+  "description": "PixelFlow Studio desktop UI layer (Tauri v2 + React + TypeScript) - Architecture Skeleton"
+}

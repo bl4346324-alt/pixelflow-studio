@@ -1,0 +1,27 @@
+# ==============================================================================
+# PixelFlow Studio Backend Requirements (架构规划占位，待确认版本后固定)
+# Python 3.11+
+# ==============================================================================
+
+# --- Web 服务与实时通信 ---
+# fastapi
+# uvicorn[standard]
+# websockets
+# pydantic
+
+# --- 配置、日志与目录监听 ---
+# pyyaml
+# watchdog
+
+# --- 图像解析、直方图调色与 3D LUT 渲染 ---
+# opencv-python
+# numpy
+# pillow
+# rawpy
+# exifread
+
+# --- 本地离线 AI 推理 (YuNet + MobileCLIP ONNX) ---
+# onnxruntime
+
+# --- Sidecar 独立可执行文件打包 ---
+# pyinstaller
