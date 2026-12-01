@@ -1,0 +1,199 @@
+import React, { useEffect, useRef, useState } from "react";
+import type { EnvCheckReport } from "../types/pixelflow";
+
+interface TopBarProps {
+  libraryRoot: string;
+  searchQuery: string;
+  searchLatencyMs: number | null;
+  envReport: EnvCheckReport | null;
+  exportSelectedCount: number;
+  isScanning: boolean;
+  onSearchChange: (q: string) => void;
+  onClearSearch: () => void;
+  onOpenWorkspaceTree: () => void;
+  onOpenEnvCheck: () => void;
+  onScanOrUploadClick: () => void;
+  onOpenCategoryConfig: () => void;
+  onOpenExport: () => void;
+}
+
+const SAMPLE_QUERIES = [
+  "海边日落",
+  "穿白色衣服的人像",
+  "暖光人像",
+  "雨夜霓虹街拍",
+  "咖啡木桌美食",
+  "手机聊天截图",
+];
+
+export const TopBar: React.FC<TopBarProps> = ({
+  libraryRoot,
+  searchQuery,
+  searchLatencyMs,
+  envReport,
+  exportSelectedCount,
+  isScanning,
+  onSearchChange,
+  onClearSearch,
+  onOpenWorkspaceTree,
+  onOpenEnvCheck,
+  onScanOrUploadClick,
+  onOpenCategoryConfig,
+  onOpenExport,
+}) => {
+  const [dropdownOpen, setDropdownOpen] = useState(false);
+  const searchWrapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const onDocClick = (e: MouseEvent) => {
+      if (searchWrapRef.current && !searchWrapRef.current.contains(e.target as Node)) {
+        setDropdownOpen(false);
+      }
+    };
+    document.addEventListener("click", onDocClick);
+    return () => document.removeEventListener("click", onDocClick);
+  }, []);
+
+  const badgeClass = !envReport
+    ? "status-pill warn"
+    : envReport.ready
+      ? "status-pill ready"
+      : envReport.badge === "permission_missing"
+        ? "status-pill warn"
+        : "status-pill error";
+
+  const badgeText = !envReport
+    ? "正在自检..."
+    : envReport.ready
+      ? "PS Agent 已就绪"
+      : `${envReport.badge_label} (点击查看)`;
+
+  const shortRoot = libraryRoot.replace(/^\/Users\/[^/]+/, "~");
+
+  return (
+    <header className="topbar">
+      <div className="topbar-left">
+        <div className="traffic-lights" aria-hidden="true">
+          <span className="tl-dot tl-red" />
+          <span className="tl-dot tl-yellow" />
+          <span className="tl-dot tl-green" />
+        </div>
+
+        <div className="brand">
+          <div className="brand-icon">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="2.2">
+              <circle cx="12" cy="12" r="9" />
+              <path d="M12 3v6l5.2 3M21 12h-6l-3 5.2M12 21v-6l-5.2-3M3 12h6l3-5.2" />
+            </svg>
+          </div>
+          <span>PixelFlow Studio</span>
+          <span className="brand-tag">本地联调版</span>
+        </div>
+
+        <button
+          className="root-pill"
+          onClick={onOpenWorkspaceTree}
+          title="查看物理目录树 (PRD 2.2) 与切换图库目录"
+        >
+          <span className="readonly-dot" />
+          <span>原图只读</span>
+          <code>{shortRoot}</code>
+        </button>
+      </div>
+
+      {/* FR-404 离线自然语言搜索 */}
+      <div className="search-wrap" ref={searchWrapRef}>
+        <svg
+          className="search-icon"
+          width="15"
+          height="15"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+        >
+          <circle cx="11" cy="11" r="8" />
+          <path d="m21 21-4.3-4.3" />
+        </svg>
+        <input
+          type="text"
+          className="search-box"
+          value={searchQuery}
+          onFocus={() => setDropdownOpen(true)}
+          onChange={(e) => onSearchChange(e.target.value)}
+          placeholder="离线自然语言搜图：试试“海边日落”、“手机聊天截图”..."
+          autoComplete="off"
+        />
+        <div className="search-meta">
+          <span className="clip-badge">
+            {searchQuery && searchLatencyMs !== null ? `SigLIP2 · ${Math.round(searchLatencyMs)}ms` : "SigLIP2 ONNX"}
+          </span>
+          <button
+            className={`search-clear ${searchQuery ? "visible" : ""}`}
+            onClick={onClearSearch}
+            title="清除检索"
+          >
+            ×
+          </button>
+        </div>
+
+        <div className={`search-dropdown ${dropdownOpen ? "open" : ""}`}>
+          <div className="search-dropdown-title">
+            <span>FR-404 本地离线语义检索示例（余弦相似度 Top-K）</span>
+            <span style={{ fontFamily: "var(--font-mono)" }}>SigLIP2 768d</span>
+          </div>
+          <div className="query-chips">
+            {SAMPLE_QUERIES.map((q) => (
+              <button
+                key={q}
+                className="query-chip"
+                onClick={() => {
+                  onSearchChange(q);
+                  setDropdownOpen(false);
+                }}
+              >
+                {q}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <div className="topbar-right">
+        <button className={badgeClass} onClick={onOpenEnvCheck} title="点击查看 FR-300 本地依赖与权限自检详情">
+          <span className="pulse-dot" />
+          <span>{badgeText}</span>
+        </button>
+
+        <button
+          className="btn"
+          onClick={onScanOrUploadClick}
+          disabled={isScanning}
+          title="选择本地照片上传或扫描 Inbox_Mobile/ 入库 (FR-101/102)"
+        >
+          <span>{isScanning ? "⏳ 入库中..." : "📥 导入 / 扫描"}</span>
+        </button>
+
+        <button className="btn" onClick={onOpenCategoryConfig} title="自定义分类规则与 config.yaml 配置 (FR-105)">
+          <span>⚙️ 分类规则</span>
+        </button>
+
+        <button className="btn btn-primary" onClick={onOpenExport} title="批量导出高清成片 (FR-403)">
+          <span>📤 导出成片</span>
+          {exportSelectedCount > 0 && (
+            <span
+              style={{
+                background: "rgba(255,255,255,0.22)",
+                padding: "0 5px",
+                borderRadius: "99px",
+                fontSize: "10.5px",
+              }}
+            >
+              {exportSelectedCount}
+            </span>
+          )}
+        </button>
+      </div>
+    </header>
+  );
+};

@@ -1,0 +1,677 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { CompareView } from "../components/CompareView";
+import { GalleryView, type ViewMode } from "../components/GalleryView";
+import { InspectorPanel } from "../components/InspectorPanel";
+import {
+  BatchExportModal,
+  CategoryConfigModal,
+  EnvCheckModal,
+  ProtocolModal,
+  WorkspaceTreeModal,
+} from "../components/Modals";
+import { Sidebar, type NavScope } from "../components/Sidebar";
+import { TopBar } from "../components/TopBar";
+import { api, connectEventsWs } from "../services/api";
+import type {
+  AppConfig,
+  EngineType,
+  EnvCheckReport,
+  GradingParams,
+  HealthResponse,
+  PhotoRecord,
+  PresetCard,
+  SidebarStats,
+} from "../types/pixelflow";
+
+interface ToastItem {
+  id: number;
+  title: string;
+  msg: string;
+  type: "info" | "success" | "warn" | "error";
+}
+
+export const WorkspacePage: React.FC = () => {
+  const [health, setHealth] = useState<HealthResponse | null>(null);
+  const [stats, setStats] = useState<SidebarStats | null>(null);
+  const [config, setConfig] = useState<AppConfig | null>(null);
+  const [presets, setPresets] = useState<PresetCard[]>([]);
+  const [envReport, setEnvReport] = useState<EnvCheckReport | null>(null);
+  const [photos, setPhotos] = useState<PhotoRecord[]>([]);
+
+  const [activeScope, setActiveScope] = useState<NavScope>("all_main");
+  const [activeMonth, setActiveMonth] = useState<string | null>(null);
+  const [engineFilter, setEngineFilter] = useState<string>("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchScores, setSearchScores] = useState<Record<string, number> | null>(null);
+  const [searchLatencyMs, setSearchLatencyMs] = useState<number | null>(null);
+
+  const [viewMode, setViewMode] = useState<ViewMode>("masonry");
+  const [selectedPhotoId, setSelectedPhotoId] = useState<string | null>(null);
+  const [batchMode, setBatchMode] = useState(false);
+  const [batchSelectedIds, setBatchSelectedIds] = useState<Set<string>>(new Set());
+  const [spacePeek, setSpacePeek] = useState(false);
+
+  const [isScanning, setIsScanning] = useState(false);
+  const [isGrading, setIsGrading] = useState(false);
+  const [psRunning, setPsRunning] = useState(false);
+  const [isExporting, setIsExporting] = useState(false);
+  const [renderElapsedMs, setRenderElapsedMs] = useState<number | null>(null);
+  const [statusLastAction, setStatusLastAction] = useState("就绪：双击照片进入滑动对比视图");
+
+  const [modalEnvOpen, setModalEnvOpen] = useState(false);
+  const [modalCategoryOpen, setModalCategoryOpen] = useState(false);
+  const [modalExportOpen, setModalExportOpen] = useState(false);
+  const [modalProtocolOpen, setModalProtocolOpen] = useState(false);
+  const [modalTreeOpen, setModalTreeOpen] = useState(false);
+
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const pushToast = useCallback((title: string, msg: string, type: ToastItem["type"] = "info") => {
+    const id = Date.now() + Math.random();
+    setToasts((prev) => [...prev, { id, title, msg, type }]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4200);
+  }, []);
+
+  const loadMetadata = useCallback(async () => {
+    const [h, s, c, p, e] = await Promise.all([
+      api.getHealth(),
+      api.getSidebarStats(),
+      api.getConfig(),
+      api.getPresets(),
+      api.getEnvCheck(),
+    ]);
+    setHealth(h);
+    setStats(s);
+    setConfig(c);
+    setPresets(p.presets);
+    setEnvReport(e);
+  }, []);
+
+  const loadPhotos = useCallback(async () => {
+    if (searchQuery.trim()) {
+      const t0 = performance.now();
+      try {
+        const res = await api.searchPhotos(searchQuery.trim(), 50, activeScope === "截图与文档");
+        setSearchLatencyMs(performance.now() - t0);
+        const scores: Record<string, number> = {};
+        const items: PhotoRecord[] = [];
+        for (const hit of res.hits) {
+          scores[hit.photo.id] = hit.score;
+          items.push(hit.photo);
+        }
+        setSearchScores(scores);
+        setPhotos(items);
+        if (items.length > 0 && !items.some((p) => p.id === selectedPhotoId)) {
+          setSelectedPhotoId(items[0].id);
+        }
+        return;
+      } catch (err) {
+        pushToast("语义搜图失败", String(err), "warn");
+      }
+    }
+
+    setSearchScores(null);
+    setSearchLatencyMs(null);
+
+    const queryParams: Parameters<typeof api.listPhotos>[0] = {
+      engine: engineFilter,
+      limit: 300,
+    };
+    if (activeMonth) {
+      queryParams.year_month = activeMonth;
+    } else if (activeScope === "截图与文档") {
+      queryParams.only_hidden = true;
+    } else if (activeScope !== "all_main") {
+      queryParams.category = activeScope;
+    }
+
+    const res = await api.listPhotos(queryParams);
+    setPhotos(res.items);
+    setSelectedPhotoId((cur) => {
+      if (cur && res.items.some((p) => p.id === cur)) return cur;
+      return res.items[0]?.id ?? null;
+    });
+  }, [activeScope, activeMonth, engineFilter, searchQuery, selectedPhotoId, pushToast]);
+
+  useEffect(() => {
+    loadMetadata().catch((err) => {
+      pushToast("后端连接失败", `请确认 FastAPI 服务已启动 (${String(err)})`, "error");
+    });
+  }, [loadMetadata, pushToast]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      loadPhotos().catch((err) => pushToast("加载照片失败", String(err), "error"));
+    }, searchQuery ? 200 : 0);
+    return () => window.clearTimeout(timer);
+  }, [loadPhotos, searchQuery, pushToast]);
+
+  // WebSocket 实时事件同步
+  useEffect(() => {
+    const disconnect = connectEventsWs((evt) => {
+      if (evt.type === "photo.ingested") {
+        const photo = evt.payload.photo as PhotoRecord | undefined;
+        loadMetadata().catch(() => {});
+        loadPhotos().catch(() => {});
+        if (photo) {
+          pushToast(
+            "自动入库完成 (FR-101/102/103)",
+            `${photo.original_path} · 置信度 ${Math.round(photo.confidence * 100)}%`,
+            photo.category === (config?.pending_folder || "待确认") ? "warn" : "success"
+          );
+          setStatusLastAction(`新入库 ${photo.original_path}`);
+        }
+      } else if (
+        evt.type === "photo.graded" ||
+        evt.type === "photo.recategorized" ||
+        evt.type === "photos.batch_graded" ||
+        evt.type === "photo.metadata_updated" ||
+        evt.type === "photos.metadata_refreshed" ||
+        evt.type === "photos.reclassified"
+      ) {
+        loadMetadata().catch(() => {});
+        loadPhotos().catch(() => {});
+      } else if (evt.type === "agent.ps.locked") {
+        setPsRunning(true);
+      } else if (evt.type === "agent.ps.completed") {
+        setPsRunning(false);
+        pushToast("引擎 B 执行成功", "已生成 .psd 工程文件与成片预览。", "success");
+      } else if (evt.type === "agent.ps.fallback") {
+        setPsRunning(false);
+        pushToast("FR-303 自动降级至引擎 A", String(evt.payload.message || "已由内置引擎 A 完成渲染"), "warn");
+      }
+    });
+    return disconnect;
+  }, [loadMetadata, loadPhotos, pushToast, config?.pending_folder]);
+
+  // Tauri 原生路径拖拽接入（如在 Tauri 壳内运行）
+  useEffect(() => {
+    if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
+    let unlisten: (() => void) | undefined;
+    import("@tauri-apps/api/event")
+      .then(({ listen }) =>
+        listen<string[]>("pixelflow://native-drop", async (event) => {
+          if (!event.payload?.length) return;
+          setIsScanning(true);
+          try {
+            const res = await api.importLocalPaths(event.payload, true);
+            pushToast("原生拖拽导入完成", `成功入库 ${res.ingested} 张，跳过重复 ${res.duplicates} 张`, "success");
+            await Promise.all([loadMetadata(), loadPhotos()]);
+          } catch (err) {
+            pushToast("导入失败", String(err), "error");
+          } finally {
+            setIsScanning(false);
+          }
+        })
+      )
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      unlisten?.();
+    };
+  }, [loadMetadata, loadPhotos, pushToast]);
+
+  // 键盘快捷键：Space 按住看原图，左右键切换照片
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (document.activeElement as HTMLElement | null)?.tagName;
+      if (tag && ["INPUT", "TEXTAREA", "SELECT"].includes(tag)) return;
+
+      if (e.code === "Space" && viewMode === "compare") {
+        e.preventDefault();
+        setSpacePeek(true);
+      } else if (e.code === "ArrowRight" || e.code === "ArrowLeft") {
+        if (!photos.length) return;
+        const idx = photos.findIndex((p) => p.id === selectedPhotoId);
+        const nextIdx = e.code === "ArrowRight" ? (idx + 1) % photos.length : (idx - 1 + photos.length) % photos.length;
+        setSelectedPhotoId(photos[nextIdx].id);
+      } else if (e.key === "Escape") {
+        setModalEnvOpen(false);
+        setModalCategoryOpen(false);
+        setModalExportOpen(false);
+        setModalProtocolOpen(false);
+        setModalTreeOpen(false);
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === "Space") setSpacePeek(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+    };
+  }, [viewMode, photos, selectedPhotoId]);
+
+  const selectedPhoto = useMemo(
+    () => photos.find((p) => p.id === selectedPhotoId) || photos[0] || null,
+    [photos, selectedPhotoId]
+  );
+
+  const stageTitle = useMemo(() => {
+    if (searchQuery.trim()) return `语义检索：“${searchQuery.trim()}” (${photos.length} 条)`;
+    if (activeMonth) return `${activeMonth} 时间轴`;
+    if (activeScope === "all_main") return "全部照片";
+    return activeScope;
+  }, [searchQuery, photos.length, activeMonth, activeScope]);
+
+  const handleUploadFiles = async (files: FileList) => {
+    setIsScanning(true);
+    let ingested = 0;
+    let duplicates = 0;
+    try {
+      for (const file of Array.from(files)) {
+        const res = await api.uploadPhoto(file);
+        if (res.status === "ingested") ingested++;
+        else if (res.status === "duplicate") duplicates++;
+      }
+      await Promise.all([loadMetadata(), loadPhotos()]);
+      pushToast("导入完成 (FR-101)", `新增入库 ${ingested} 张，MD5 去重跳过 ${duplicates} 张`, "success");
+    } catch (err) {
+      pushToast("上传失败", String(err), "error");
+    } finally {
+      setIsScanning(false);
+    }
+  };
+
+  const handleRecategorize = async (photoId: string, category: string) => {
+    try {
+      const updated = await api.recategorizePhoto(photoId, category);
+      await Promise.all([loadMetadata(), loadPhotos()]);
+      setStatusLastAction(`已将照片移动至「${category}」并重渲染`);
+      pushToast(
+        "FR-104 纠偏闭环完成",
+        `物理原图已移动至 ${updated.original_path}，已切换默认预设「${updated.active_preset}」`,
+        "success"
+      );
+    } catch (err) {
+      pushToast("修改分类失败", String(err), "error");
+    }
+  };
+
+  const handleApplyPreset = async (presetId: string, engine: EngineType, recomputeAi: boolean) => {
+    if (!selectedPhoto) return;
+    setIsGrading(true);
+    if (engine === "agent_ps") setPsRunning(true);
+    const t0 = performance.now();
+    try {
+      const res = await api.applyGrading(selectedPhoto.id, {
+        preset_id: presetId,
+        engine,
+        recompute_ai_params: recomputeAi,
+      });
+      setRenderElapsedMs(performance.now() - t0);
+      setPhotos((prev) => prev.map((p) => (p.id === res.photo.id ? res.photo : p)));
+      if (res.fallback_triggered) {
+        pushToast("FR-303 自动降级至引擎 A", `原因：${res.fallback_reason}`, "warn");
+      } else {
+        setStatusLastAction(`已应用预设 ${res.photo.active_preset} (${res.engine_used})`);
+      }
+    } catch (err) {
+      pushToast("调色失败", String(err), "error");
+    } finally {
+      setIsGrading(false);
+      setPsRunning(false);
+    }
+  };
+
+  const handleApplyCustomParams = async (params: GradingParams, engine: EngineType) => {
+    if (!selectedPhoto) return;
+    setIsGrading(true);
+    const t0 = performance.now();
+    try {
+      const res = await api.applyGrading(selectedPhoto.id, {
+        preset_id: params.preset_id,
+        engine: engine === "agent_ps" ? "builtin" : engine, // 滑杆微调实时走引擎 A 保证顺滑预览
+        custom_params: params,
+        recompute_ai_params: false,
+      });
+      setRenderElapsedMs(performance.now() - t0);
+      setPhotos((prev) => prev.map((p) => (p.id === res.photo.id ? res.photo : p)));
+    } catch (err) {
+      pushToast("参数微调失败", String(err), "error");
+    } finally {
+      setIsGrading(false);
+    }
+  };
+
+  const exportTargetIds = useMemo(() => {
+    if (batchSelectedIds.size > 0) return Array.from(batchSelectedIds);
+    return photos.filter((p) => !p.is_hidden_timeline).map((p) => p.id);
+  }, [batchSelectedIds, photos]);
+
+  const defaultExportDir = health?.library_root ? `${health.library_root}_Exports` : "~/Desktop/PixelFlow_Export";
+
+  return (
+    <div className="app-shell">
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        accept="image/*,.heic,.heif,.arw,.cr2,.cr3,.nef,.raf,.dng"
+        style={{ display: "none" }}
+        onChange={(e) => {
+          if (e.target.files?.length) {
+            handleUploadFiles(e.target.files);
+            e.target.value = "";
+          }
+        }}
+      />
+
+      <TopBar
+        libraryRoot={health?.library_root || "~/Pictures/PixelFlow"}
+        searchQuery={searchQuery}
+        searchLatencyMs={searchLatencyMs}
+        envReport={envReport}
+        exportSelectedCount={batchSelectedIds.size}
+        isScanning={isScanning}
+        onSearchChange={setSearchQuery}
+        onClearSearch={() => setSearchQuery("")}
+        onOpenWorkspaceTree={() => setModalTreeOpen(true)}
+        onOpenEnvCheck={() => setModalEnvOpen(true)}
+        onScanOrUploadClick={() => fileInputRef.current?.click()}
+        onOpenCategoryConfig={() => setModalCategoryOpen(true)}
+        onOpenExport={() => setModalExportOpen(true)}
+      />
+
+      <main className="workspace">
+        <Sidebar
+          stats={stats}
+          health={health}
+          activeScope={activeScope}
+          activeMonth={activeMonth}
+          pendingFolderName={config?.pending_folder || "待确认"}
+          onSelectScope={(scope) => {
+            setActiveMonth(null);
+            setActiveScope(scope);
+          }}
+          onSelectMonth={(ym) => {
+            setActiveScope("all_main");
+            setActiveMonth(ym);
+          }}
+          onDropPhotoToCategory={handleRecategorize}
+          onOpenWorkspaceTree={() => setModalTreeOpen(true)}
+        />
+
+        {viewMode === "compare" ? (
+          <section className="center-stage">
+            <CompareView
+              photos={photos}
+              selectedPhoto={selectedPhoto}
+              spacePeek={spacePeek}
+              onSelectPhoto={setSelectedPhotoId}
+              onBackToGrid={() => setViewMode("masonry")}
+              onSetSpacePeek={setSpacePeek}
+            />
+          </section>
+        ) : (
+          <GalleryView
+            photos={photos}
+            presets={presets}
+            selectedPhotoId={selectedPhoto?.id || null}
+            viewMode={viewMode}
+            engineFilter={engineFilter}
+            batchMode={batchMode}
+            batchSelectedIds={batchSelectedIds}
+            stageTitle={stageTitle}
+            searchScores={searchScores}
+            pendingFolderName={config?.pending_folder || "待确认"}
+            onSelectPhoto={setSelectedPhotoId}
+            onDoubleClickPhoto={(id) => {
+              setSelectedPhotoId(id);
+              setViewMode("compare");
+            }}
+            onChangeViewMode={setViewMode}
+            onChangeEngineFilter={setEngineFilter}
+            onToggleBatchMode={() => {
+              setBatchMode((b) => {
+                if (b) setBatchSelectedIds(new Set());
+                return !b;
+              });
+            }}
+            onSelectAllBatch={() => setBatchSelectedIds(new Set(photos.map((p) => p.id)))}
+            onToggleBatchCheck={(id) => {
+              setBatchSelectedIds((prev) => {
+                const next = new Set(prev);
+                if (next.has(id)) next.delete(id);
+                else next.add(id);
+                return next;
+              });
+            }}
+            onResetFilters={() => {
+              setSearchQuery("");
+              setActiveScope("all_main");
+              setActiveMonth(null);
+              setEngineFilter("all");
+            }}
+            onDropFilesUpload={handleUploadFiles}
+          />
+        )}
+
+        <InspectorPanel
+          photo={selectedPhoto}
+          categories={config?.categories || []}
+          pendingFolderName={config?.pending_folder || "待确认"}
+          presets={presets}
+          envReport={envReport}
+          psRunning={psRunning}
+          isGrading={isGrading}
+          renderElapsedMs={renderElapsedMs}
+          onOpenProtocol={() => setModalProtocolOpen(true)}
+          onOpenEnvCheck={() => setModalEnvOpen(true)}
+          onChangeCategory={handleRecategorize}
+          onUpdateMetadata={async (id, payload) => {
+            try {
+              const updated = await api.updatePhotoMetadata(id, payload);
+              setPhotos((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+              await loadMetadata();
+              pushToast("元数据已保存", "拍摄参数已写入本地索引库（原图保持只读）", "success");
+            } catch (err) {
+              pushToast("保存元数据失败", String(err), "error");
+            }
+          }}
+          onReparseExif={async (id) => {
+            try {
+              const updated = await api.reparsePhotoExif(id);
+              setPhotos((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+              await loadMetadata();
+              pushToast("EXIF 重新识别完成", `机身: ${updated.camera_info?.model || updated.camera_info?.make || "无"} · 时间: ${updated.exif_taken_at.slice(0, 16)}`, "info");
+            } catch (err) {
+              pushToast("重新识别失败", String(err), "error");
+            }
+          }}
+          onApplyPreset={handleApplyPreset}
+          onApplyCustomParams={handleApplyCustomParams}
+          onRunPsAgent={() =>
+            selectedPhoto && handleApplyPreset(selectedPhoto.active_preset, "agent_ps", true)
+          }
+          onOpenPsd={(id) =>
+            api
+              .openPhotoPsd(id)
+              .then(() => pushToast("正在打开工程文件", "已调用系统 Photoshop 打开 .psd", "success"))
+              .catch((e) => pushToast("打开失败", String(e), "error"))
+          }
+          onBatchApplyPreset={async (presetId) => {
+            const ids = photos.filter((p) => !p.is_hidden_timeline).map((p) => p.id);
+            if (!ids.length) return;
+            const res = await api.batchApplyPreset({ photo_ids: ids, preset_id: presetId, recompute_ai_params: true });
+            await loadPhotos();
+            pushToast("批量套用完成", `已更新 ${res.updated_count} 张照片`, "success");
+          }}
+          onOverrideScreenshot={() => {
+            if (!selectedPhoto) return;
+            handleApplyCustomParams(
+              { ...selectedPhoto.grading_json, skip_artistic_grading: false },
+              "builtin"
+            );
+          }}
+        />
+      </main>
+
+      <footer className="statusbar">
+        <div className="statusbar-group">
+          <span>
+            SQLite WAL · 共 {stats?.total_all ?? 0} 张 (主时间轴 {stats?.total_visible ?? 0} · 待确认{" "}
+            {stats?.categories?.[config?.pending_folder || "待确认"] ?? 0} · 截图隔离 {stats?.hidden_screenshots ?? 0})
+          </span>
+          <span>·</span>
+          <span>{statusLastAction}</span>
+        </div>
+        <div className="statusbar-group">
+          <span><span className="kbd">Space</span> 长按看原图</span>
+          <span><span className="kbd">←</span><span className="kbd">→</span> 切换</span>
+          <button
+            className="btn btn-sm"
+            style={{ height: "20px", fontSize: "10.5px", padding: "0 7px" }}
+            disabled={isScanning}
+            onClick={async () => {
+              setIsScanning(true);
+              try {
+                const res = await api.reparseAllExif(false);
+                await Promise.all([loadMetadata(), loadPhotos()]);
+                pushToast(
+                  "全库 EXIF 重扫完成",
+                  `共检查 ${res.scanned_count} 张 · 更新 ${res.updated_count} 张 · 年月迁移 ${res.moved_count} 张`,
+                  "success"
+                );
+              } catch (err) {
+                pushToast("全库 EXIF 重扫失败", String(err), "error");
+              } finally {
+                setIsScanning(false);
+              }
+            }}
+            title="使用增强版 EXIF / XMP / 文件名解析规则重新扫描全库照片（保留手动填写字段）"
+          >
+            🔍 重扫全库 EXIF
+          </button>
+          <button
+            className="btn btn-sm"
+            style={{ height: "20px", fontSize: "10.5px", padding: "0 7px" }}
+            disabled={isScanning}
+            onClick={async () => {
+              setIsScanning(true);
+              try {
+                const res = await api.scanInbox();
+                await Promise.all([loadMetadata(), loadPhotos()]);
+                pushToast("目录扫描完成", `消费收件箱文件 ${res.processed} 个`, "info");
+              } finally {
+                setIsScanning(false);
+              }
+            }}
+          >
+            🔄 扫描 Inbox_Mobile
+          </button>
+        </div>
+      </footer>
+
+      <EnvCheckModal
+        open={modalEnvOpen}
+        report={envReport}
+        onClose={() => setModalEnvOpen(false)}
+        onRefresh={async () => {
+          const fresh = await api.refreshEnvCheck();
+          setEnvReport(fresh);
+          pushToast("FR-300 自检刷新完成", `耗时 ${fresh.elapsed_ms}ms · 状态: ${fresh.badge_label}`, "info");
+        }}
+        onOpenSettingsUri={(uri) =>
+          api.openSystemSettings(uri).catch((e) => pushToast("无法打开设置", String(e), "error"))
+        }
+      />
+
+      <CategoryConfigModal
+        open={modalCategoryOpen}
+        config={config}
+        presets={presets}
+        onClose={() => setModalCategoryOpen(false)}
+        onUpdateThreshold={async (val) => {
+          const updated = await api.updateSettings({ confidence_threshold: val });
+          setConfig(updated);
+          pushToast("置信度阈值已更新", `当前阈值：${val.toFixed(2)}`, "success");
+        }}
+        onUpsertCategory={async (rule) => {
+          await api.upsertCategoryRule(rule);
+          await loadMetadata();
+          pushToast("分类规则已保存", `已写入 .pixelflow/config.yaml`, "success");
+        }}
+        onDeleteCategory={async (name) => {
+          await api.deleteCategoryRule(name);
+          await loadMetadata();
+          pushToast("分类已删除", `已移除自定义分类「${name}」`, "info");
+        }}
+        onReclassifyAll={async (syncBuiltinPrompts) => {
+          const res = await api.reclassifyAll(false, syncBuiltinPrompts);
+          await Promise.all([loadMetadata(), loadPhotos()]);
+          pushToast(
+            "全库分类重算完成",
+            `扫描 ${res.scanned_count} 张 · 变更 ${res.changed_count} 张 · 保留人工纠偏 ${res.skipped_manual_count} 张`,
+            "success"
+          );
+        }}
+      />
+
+      <BatchExportModal
+        open={modalExportOpen}
+        targetPhotoIds={exportTargetIds}
+        defaultOutputDir={defaultExportDir}
+        isExporting={isExporting}
+        onClose={() => setModalExportOpen(false)}
+        onStartExport={async (opts) => {
+          setIsExporting(true);
+          try {
+            const res = await api.exportPhotos({
+              photo_ids: opts.photoIds,
+              output_dir: opts.outputDir,
+              max_dimension: opts.maxDimension,
+              jpeg_quality: opts.jpegQuality,
+              preserve_exif: opts.preserveExif,
+            });
+            setModalExportOpen(false);
+            pushToast("FR-403 批量导出成功", `已导出 ${res.exported_count} 张成片至 ${res.output_dir}`, "success");
+          } catch (err) {
+            pushToast("导出失败", String(err), "error");
+          } finally {
+            setIsExporting(false);
+          }
+        }}
+      />
+
+      <ProtocolModal
+        open={modalProtocolOpen}
+        photo={selectedPhoto}
+        onClose={() => setModalProtocolOpen(false)}
+        onCopy={(msg) => pushToast("已复制到剪贴板", msg, "success")}
+      />
+
+      <WorkspaceTreeModal
+        open={modalTreeOpen}
+        libraryRoot={health?.library_root || ""}
+        selectedPhoto={selectedPhoto}
+        onClose={() => setModalTreeOpen(false)}
+        onSwitchWorkspace={async (newRoot) => {
+          try {
+            const res = await api.selectWorkspace(newRoot, true);
+            await Promise.all([loadMetadata(), loadPhotos()]);
+            pushToast("图库工作区已切换", `当前根目录: ${res.library_root} (已扫描 ${res.scanned_count} 项)`, "success");
+          } catch (err) {
+            pushToast("切换图库失败", String(err), "error");
+          }
+        }}
+      />
+
+      <div className="toast-stack">
+        {toasts.map((t) => (
+          <div key={t.id} className={`toast ${t.type}`}>
+            <div className="toast-title">{t.title}</div>
+            <div className="toast-msg">{t.msg}</div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};
