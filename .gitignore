@@ -11,12 +11,8 @@ samples/
 *.cube.bak
 
 # --- 大体积 AI 模型权重与二进制资产 (保留目录结构) ---
-backend/assets/models/*.onnx
-backend/assets/models/*.onnx.data
-backend/assets/models/*.pt
-backend/assets/models/*.pth
-backend/assets/models/*.bin
-backend/assets/models/*.safetensors
+backend/assets/models/**
+!backend/assets/models/
 !backend/assets/models/.gitkeep
 !backend/assets/luts/.gitkeep
 
