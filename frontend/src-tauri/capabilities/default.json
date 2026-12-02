@@ -1,28 +1,9 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "PixelFlow Studio desktop capabilities",
+  "description": "PixelFlow Studio shared capabilities",
   "windows": ["main"],
   "permissions": [
-    "core:default",
-    {
-      "identifier": "shell:allow-spawn",
-      "allow": [
-        {
-          "name": "binaries/pixelflow-backend",
-          "sidecar": true,
-          "args": true
-        }
-      ]
-    },
-    {
-      "identifier": "shell:allow-kill",
-      "allow": [
-        {
-          "name": "binaries/pixelflow-backend",
-          "sidecar": true
-        }
-      ]
-    }
+    "core:default"
   ]
 }

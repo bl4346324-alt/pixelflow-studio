@@ -6,6 +6,7 @@ import argparse
 import os
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -15,6 +16,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 BACKEND_DIR = ROOT / "backend"
 FRONTEND_DIR = ROOT / "frontend"
+
+
+def detect_lan_ip() -> str:
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("8.8.8.8", 80))
+            return s.getsockname()[0]
+    except Exception:
+        return "127.0.0.1"
 
 
 def resolve_python() -> str:
@@ -36,7 +46,7 @@ def wait_for_backend(url: str, timeout: float = 20.0) -> bool:
     return False
 
 
-def _build_frontend_cmd(use_tauri: bool) -> list[str] | None:
+def _build_frontend_cmd(use_tauri: bool, *, expose_lan: bool = False) -> list[str] | None:
     """Resolve frontend dev command safely across Windows/macOS/Linux (handles npm fallback & pnpm script-shell=cmd.exe)."""
     npm_bin = shutil.which("npm")
     pnpm_bin = shutil.which("pnpm")
@@ -48,12 +58,13 @@ def _build_frontend_cmd(use_tauri: bool) -> list[str] | None:
             return [pnpm_bin, "exec", "tauri", "dev"]
         return [npm_bin, "exec", "--", "tauri", "dev"]  # type: ignore[list-item]
 
+    vite_host_args = ["--host", "0.0.0.0"] if expose_lan else []
     # On Windows, `pnpm dev` hangs inside an interactive cmd.exe prompt when user `.npmrc` sets `script-shell=cmd.exe`.
     if os.name == "nt" and npm_bin:
-        return [npm_bin, "run", "dev"]
+        return [npm_bin, "run", "dev", "--", *vite_host_args] if vite_host_args else [npm_bin, "run", "dev"]
     if pnpm_bin:
-        return [pnpm_bin, "exec", "vite", "--port", "1420", "--strictPort"]
-    return [npm_bin, "run", "dev"]  # type: ignore[list-item]
+        return [pnpm_bin, "exec", "vite", "--port", "1420", "--strictPort", *vite_host_args]
+    return [npm_bin, "run", "dev", "--", *vite_host_args] if vite_host_args else [npm_bin, "run", "dev"]  # type: ignore[list-item]
 
 
 def main() -> int:
@@ -61,6 +72,7 @@ def main() -> int:
     parser.add_argument("--library-root", default="", help="Override PIXELFLOW_LIBRARY_ROOT")
     parser.add_argument("--port", type=int, default=8000, help="Backend FastAPI port")
     parser.add_argument("--tauri", action="store_true", help="Launch Tauri desktop shell (requires Rust cargo)")
+    parser.add_argument("--lan", action="store_true", help="Bind 0.0.0.0 for Android/iOS LAN connection")
     args = parser.parse_args()
 
     py_bin = resolve_python()
@@ -68,17 +80,21 @@ def main() -> int:
     if args.tauri and not use_tauri:
         print("[dev] Warning: Rust `cargo` not found, falling back to browser Vite mode.")
 
-    frontend_cmd = _build_frontend_cmd(use_tauri)
+    frontend_cmd = _build_frontend_cmd(use_tauri, expose_lan=args.lan)
     if not frontend_cmd:
         print("Error: pnpm or npm not found in PATH.", file=sys.stderr)
         return 1
 
+    bind_host = "0.0.0.0" if args.lan else "127.0.0.1"
     backend_env = os.environ.copy()
     backend_env["PYTHONPATH"] = str(BACKEND_DIR)
     if args.library_root:
         backend_env["PIXELFLOW_LIBRARY_ROOT"] = str(Path(args.library_root).expanduser().resolve())
 
-    print(f"[dev] Starting FastAPI backend on http://127.0.0.1:{args.port} ...")
+    print(f"[dev] Starting FastAPI backend on http://{bind_host}:{args.port} ...")
+    if args.lan:
+        lan_ip = detect_lan_ip()
+        print(f"[dev] LAN mobile access ready -> API/Web UI: http://{lan_ip}:{args.port}")
     backend_proc = subprocess.Popen(
         [
             py_bin,
@@ -86,7 +102,7 @@ def main() -> int:
             "uvicorn",
             "app.main:app",
             "--host",
-            "127.0.0.1",
+            bind_host,
             "--port",
             str(args.port),
             "--reload",

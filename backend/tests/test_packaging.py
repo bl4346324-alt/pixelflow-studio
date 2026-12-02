@@ -1,0 +1,122 @@
+"""跨平台打包配置、PyInstaller 参数、Android Manifest 修补与 LAN CORS 回归测试。"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from app.main import create_app
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _load_script_module(name: str, rel_path: str):
+    path = ROOT / rel_path
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_tauri_icons_and_platform_split_configs() -> None:
+    tauri_dir = ROOT / "frontend" / "src-tauri"
+    icons_dir = tauri_dir / "icons"
+
+    for rel in (
+        "icon.png",
+        "icon.icns",
+        "icon.ico",
+        "32x32.png",
+        "128x128.png",
+        "128x128@2x.png",
+        "android/mipmap-xxxhdpi/ic_launcher.png",
+        "android/mipmap-xxxhdpi/ic_launcher_foreground.png",
+        "android/mipmap-xxxhdpi/ic_launcher_background.png",
+    ):
+        assert (icons_dir / rel).is_file(), f"Missing generated Tauri icon: {rel}"
+
+    base_conf = json.loads((tauri_dir / "tauri.conf.json").read_text(encoding="utf-8"))
+    assert "externalBin" not in base_conf.get("bundle", {}), "Base tauri.conf.json must not force externalBin on Android"
+    assert "icons/icon.icns" in base_conf["bundle"]["icon"]
+    assert "icons/icon.ico" in base_conf["bundle"]["icon"]
+
+    for plat in ("macos", "windows", "linux"):
+        plat_conf = json.loads((tauri_dir / f"tauri.{plat}.conf.json").read_text(encoding="utf-8"))
+        assert plat_conf["bundle"]["externalBin"] == ["binaries/pixelflow-backend"]
+
+    android_conf = json.loads((tauri_dir / "tauri.android.conf.json").read_text(encoding="utf-8"))
+    assert android_conf["bundle"]["android"]["minSdkVersion"] >= 24
+
+    default_cap = json.loads((tauri_dir / "capabilities" / "default.json").read_text(encoding="utf-8"))
+    assert "core:default" in default_cap["permissions"]
+    desktop_cap = json.loads((tauri_dir / "capabilities" / "desktop.json").read_text(encoding="utf-8"))
+    assert desktop_cap["platforms"] == ["macOS", "windows", "linux"]
+
+
+def test_sidecar_builder_and_manifest_patch(tmp_path: Path) -> None:
+    build_sidecar = _load_script_module("pf_build_sidecar", "scripts/build_sidecar.py")
+    assert build_sidecar.get_host_target_triple("Darwin", "arm64") == "aarch64-apple-darwin"
+    assert build_sidecar.get_host_target_triple("Windows", "AMD64") == "x86_64-pc-windows-msvc"
+
+    cmd = build_sidecar.build_pyinstaller_cmd("python", bundle_frontend=False, data_sep=":")
+    joined = " ".join(cmd)
+    for required in (
+        "--onefile",
+        "uvicorn.loops.auto",
+        "uvicorn.protocols.websockets.auto",
+        "rawpy",
+        "pillow_heif",
+        "onnxruntime",
+        "tokenizers",
+        "watchdog",
+        "cv2",
+        "sidecar_entry.py",
+    ):
+        assert required in joined
+
+    from app.sidecar_entry import parse_args
+
+    parsed = parse_args(["--host", "0.0.0.0", "--port", "9010", "--library-root", str(tmp_path)])
+    assert parsed.host == "0.0.0.0"
+    assert parsed.port == 9010
+    assert parsed.library_root == str(tmp_path)
+
+    pkg_mod = _load_script_module("pf_package_app", "scripts/package_app.py")
+    manifest = tmp_path / "AndroidManifest.xml"
+    manifest.write_text(
+        "<manifest><application android:label='PixelFlow Studio'></application></manifest>",
+        encoding="utf-8",
+    )
+    assert pkg_mod.patch_android_manifest(manifest) is True
+    assert 'android:usesCleartextTraffic="true"' in manifest.read_text(encoding="utf-8")
+    assert pkg_mod.patch_android_manifest(manifest) is False
+
+
+def test_android_tauri_and_lan_cors_headers(tmp_path: Path) -> None:
+    app = create_app(library_root=tmp_path / "CorsLib", enable_watcher=False)
+    with TestClient(app) as client:
+        for origin in ("http://tauri.localhost", "https://tauri.localhost", "http://192.168.1.88:1420"):
+            resp = client.get("/api/health", headers={"Origin": origin})
+            assert resp.status_code == 200
+            assert resp.headers.get("access-control-allow-origin") == origin
+
+
+def test_github_release_workflow_yaml_valid() -> None:
+    import yaml
+
+    wf_path = ROOT / ".github" / "workflows" / "release.yml"
+    assert wf_path.is_file()
+    data = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+    assert "jobs" in data
+    assert {"build-desktop", "build-android", "publish-release"}.issubset(data["jobs"].keys())
+    raw_text = wf_path.read_text(encoding="utf-8")
+    assert "scripts/download_models.py" in raw_text
+    assert "scripts/build_sidecar.py" in raw_text
+    assert "patch_android_manifest" in raw_text
+    assert "softprops/action-gh-release@v2" in raw_text

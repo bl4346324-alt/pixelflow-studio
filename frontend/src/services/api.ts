@@ -19,17 +19,63 @@ import type {
   UpdateMetadataPayload,
 } from "../types/pixelflow";
 
+const SERVER_URL_STORAGE_KEY = "pixelflow.server_url";
+
 function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
-// 在 Vite dev 下走同源 `/api` 代理，在 Tauri 容器内默认直连本地 Sidecar
-export const API_BASE =
-  import.meta.env.VITE_API_BASE ||
-  (isTauriRuntime() ? "http://127.0.0.1:8000" : "");
+export function normalizeServerUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, "");
+  if (!trimmed) return "";
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return `http://${trimmed}`;
+}
+
+export function getStoredServerUrl(): string {
+  if (typeof window === "undefined") return "";
+  try {
+    return normalizeServerUrl(window.localStorage.getItem(SERVER_URL_STORAGE_KEY) || "");
+  } catch {
+    return "";
+  }
+}
+
+export function setStoredServerUrl(url: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    const clean = normalizeServerUrl(url);
+    if (clean) {
+      window.localStorage.setItem(SERVER_URL_STORAGE_KEY, clean);
+    } else {
+      window.localStorage.removeItem(SERVER_URL_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+// 优先级：构建时 VITE_API_BASE > 用户手动配置的局域网主机 > 桌面 Tauri 本地 Sidecar > 同源代理
+export function getApiBase(): string {
+  const envBase = normalizeServerUrl(String(import.meta.env.VITE_API_BASE || ""));
+  if (envBase) return envBase;
+  const stored = getStoredServerUrl();
+  if (stored) return stored;
+  return isTauriRuntime() ? "http://127.0.0.1:8000" : "";
+}
+
+export async function testServerConnection(serverUrl: string): Promise<HealthResponse> {
+  const base = normalizeServerUrl(serverUrl);
+  const url = base ? `${base}/api/health` : "/api/health";
+  const resp = await fetch(url, { headers: { "Content-Type": "application/json" } });
+  if (!resp.ok) {
+    throw new Error(`HTTP ${resp.status}`);
+  }
+  return (await resp.json()) as HealthResponse;
+}
 
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const resp = await fetch(`${API_BASE}${path}`, {
+  const resp = await fetch(`${getApiBase()}${path}`, {
     ...init,
     headers: {
       ...(init?.body instanceof FormData ? {} : { "Content-Type": "application/json" }),
@@ -60,12 +106,12 @@ export function getPhotoFileUrl(
 ): string {
   const v = cacheKey ? `&v=${encodeURIComponent(cacheKey)}` : "";
   const eng = engine ? `&engine=${encodeURIComponent(engine)}` : "";
-  return `${API_BASE}/api/photos/${encodeURIComponent(photoId)}/file?kind=${kind}${eng}${v}`;
+  return `${getApiBase()}/api/photos/${encodeURIComponent(photoId)}/file?kind=${kind}${eng}${v}`;
 }
 
 export function getPresetPreviewUrl(presetId: string, photoId?: string): string {
   const qs = photoId ? `?photo_id=${encodeURIComponent(photoId)}` : "";
-  return `${API_BASE}/api/grading/presets/${encodeURIComponent(presetId)}/preview${qs}`;
+  return `${getApiBase()}/api/grading/presets/${encodeURIComponent(presetId)}/preview${qs}`;
 }
 
 export const api = {
@@ -349,8 +395,9 @@ export const api = {
 
 export function connectEventsWs(onEvent: (evt: { type: string; payload: Record<string, unknown> }) => void): () => void {
   const wsProto = window.location.protocol === "https:" ? "wss:" : "ws:";
-  const wsUrl = API_BASE
-    ? `${API_BASE.replace(/^http/, "ws")}/ws/events`
+  const apiBase = getApiBase();
+  const wsUrl = apiBase
+    ? `${apiBase.replace(/^http/, "ws")}/ws/events`
     : `${wsProto}//${window.location.host}/ws/events`;
 
   let closedByCaller = false;

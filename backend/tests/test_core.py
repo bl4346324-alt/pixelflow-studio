@@ -33,7 +33,8 @@ def test_workspace_initialization_and_paths(tmp_path: Path) -> None:
     assert paths.config_path.is_file()
     assert paths.db_path.is_file()
 
-    assert len(cfg.categories) == 5
+    assert len(cfg.categories) == 6
+    assert any(c.name == "宠物" and c.default_preset == "kodak_portra" for c in cfg.categories)
     assert cfg.confidence_threshold == 0.45
 
     with pytest.raises(ValueError):
@@ -60,6 +61,14 @@ def test_config_custom_category_persistence(tmp_path: Path) -> None:
 
     reloaded = load_config(paths.config_path)
     assert any(c.name == "萌宠" and c.default_preset == "kodak_portra" for c in reloaded.categories)
+
+    # 模拟旧版 5 分类配置，重新加载时应自动把内置“宠物”插回“截图与文档”之前
+    reloaded.categories = [c for c in reloaded.categories if c.name != "宠物"]
+    save_config(reloaded, paths.config_path)
+    migrated = load_config(paths.config_path)
+    names = [c.name for c in migrated.categories]
+    assert "宠物" in names
+    assert names.index("宠物") < names.index("截图与文档")
 
 
 def test_md5_and_atomic_move_collision_safe(tmp_path: Path) -> None:

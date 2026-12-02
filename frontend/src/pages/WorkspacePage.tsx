@@ -8,11 +8,12 @@ import {
   DeleteConfirmModal,
   EnvCheckModal,
   ProtocolModal,
+  ServerConnectionModal,
   WorkspaceTreeModal,
 } from "../components/Modals";
 import { Sidebar, type NavScope } from "../components/Sidebar";
 import { TopBar } from "../components/TopBar";
-import { api, connectEventsWs } from "../services/api";
+import { api, connectEventsWs, getStoredServerUrl } from "../services/api";
 import type {
   AgentMode,
   AgentPublicConfig,
@@ -72,6 +73,8 @@ export const WorkspacePage: React.FC = () => {
   const [modalExportOpen, setModalExportOpen] = useState(false);
   const [modalProtocolOpen, setModalProtocolOpen] = useState(false);
   const [modalTreeOpen, setModalTreeOpen] = useState(false);
+  const [modalServerOpen, setModalServerOpen] = useState(false);
+  const [serverEpoch, setServerEpoch] = useState(0);
 
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -142,16 +145,20 @@ export const WorkspacePage: React.FC = () => {
 
   useEffect(() => {
     loadMetadata().catch((err) => {
-      pushToast("后端连接失败", `请确认 FastAPI 服务已启动 (${String(err)})`, "error");
+      pushToast("后端连接失败", `请确认 FastAPI 服务已启动或点击「📡 连接」配置桌面端地址 (${String(err)})`, "error");
+      const isMobile = typeof navigator !== "undefined" && /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
+      if (isMobile && !getStoredServerUrl()) {
+        setModalServerOpen(true);
+      }
     });
-  }, [loadMetadata, pushToast]);
+  }, [loadMetadata, pushToast, serverEpoch]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
       loadPhotos().catch((err) => pushToast("加载照片失败", String(err), "error"));
     }, searchQuery ? 200 : 0);
     return () => window.clearTimeout(timer);
-  }, [loadPhotos, searchQuery, pushToast]);
+  }, [loadPhotos, searchQuery, pushToast, serverEpoch]);
 
   // WebSocket 实时事件同步
   useEffect(() => {
@@ -201,7 +208,7 @@ export const WorkspacePage: React.FC = () => {
       }
     });
     return disconnect;
-  }, [loadMetadata, loadPhotos, pushToast, config?.pending_folder]);
+  }, [loadMetadata, loadPhotos, pushToast, config?.pending_folder, serverEpoch]);
 
   // Tauri 原生路径拖拽接入（如在 Tauri 壳内运行）
   useEffect(() => {
@@ -523,6 +530,7 @@ export const WorkspacePage: React.FC = () => {
         onSearchChange={setSearchQuery}
         onClearSearch={() => setSearchQuery("")}
         onOpenWorkspaceTree={() => setModalTreeOpen(true)}
+        onOpenServerConfig={() => setModalServerOpen(true)}
         onOpenEnvCheck={() => setModalEnvOpen(true)}
         onScanOrUploadClick={() => fileInputRef.current?.click()}
         onOpenCategoryConfig={() => setModalCategoryOpen(true)}
@@ -846,6 +854,15 @@ export const WorkspacePage: React.FC = () => {
           } catch (err) {
             pushToast("切换图库失败", String(err), "error");
           }
+        }}
+      />
+
+      <ServerConnectionModal
+        open={modalServerOpen}
+        onClose={() => setModalServerOpen(false)}
+        onConnected={() => {
+          setServerEpoch((v) => v + 1);
+          pushToast("服务端连接已切换", "正在重新加载图库与实时事件流", "success");
         }}
       />
 

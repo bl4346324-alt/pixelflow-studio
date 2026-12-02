@@ -6,8 +6,9 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncIterator
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 
 from app.api import (
     config_router,
@@ -17,6 +18,7 @@ from app.api import (
     system_router,
     workspace_router,
 )
+from app.core import get_backend_root
 from app.runtime import AppRuntime
 
 
@@ -59,8 +61,10 @@ def create_app(
             "http://localhost:8000",
             "http://127.0.0.1:8000",
             "tauri://localhost",
+            "http://tauri.localhost",
             "https://tauri.localhost",
         ],
+        allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1|tauri\.localhost|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[0-1])\.\d+\.\d+)(:\d+)?$",
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
@@ -87,6 +91,30 @@ def create_app(
             runtime.event_bus.disconnect(websocket)
         except Exception:
             runtime.event_bus.disconnect(websocket)
+
+    dist_candidates = [
+        get_backend_root() / "frontend_dist",
+        get_backend_root().parent / "frontend" / "dist",
+    ]
+    dist_dir = next((d for d in dist_candidates if (d / "index.html").is_file()), None)
+    if dist_dir is not None:
+        resolved_dist = dist_dir.resolve()
+
+        @app.get("/", include_in_schema=False)
+        async def serve_spa_index() -> FileResponse:
+            return FileResponse(resolved_dist / "index.html")
+
+        @app.get("/{full_path:path}", include_in_schema=False)
+        async def serve_spa_fallback(full_path: str) -> FileResponse:
+            if full_path in {"api", "ws", "docs", "redoc", "openapi.json"} or full_path.startswith(("api/", "ws/")):
+                raise HTTPException(status_code=404, detail="Not Found")
+            candidate = (resolved_dist / full_path).resolve()
+            if (
+                resolved_dist in candidate.parents
+                and candidate.is_file()
+            ):
+                return FileResponse(candidate)
+            return FileResponse(resolved_dist / "index.html")
 
     return app
 

@@ -45,7 +45,7 @@ class AppConfig(BaseModel):
 
 
 def default_categories() -> list[CategoryRule]:
-    """返回符合 PRD V2.2 规范的默认 5 类场景配置。"""
+    """返回默认 6 类内置场景配置（含宠物）。"""
     return [
         CategoryRule(
             name="人像",
@@ -100,6 +100,19 @@ def default_categories() -> list[CategoryRule]:
             builtin=True,
         ),
         CategoryRule(
+            name="宠物",
+            folder_name="宠物",
+            prompts=[
+                "a photo of a dog, cat, pet, or domestic animal",
+                "宠物照片，小狗、小猫、猫咪狗狗日常摄影",
+            ],
+            default_preset="kodak_portra",
+            use_year_month=True,
+            hide_from_timeline=False,
+            skip_artistic_grading=False,
+            builtin=True,
+        ),
+        CategoryRule(
             name="截图与文档",
             folder_name="归档/截图与文档",
             prompts=[
@@ -119,8 +132,31 @@ def build_default_config() -> AppConfig:
     return AppConfig(categories=default_categories())
 
 
+def ensure_builtin_categories(cfg: AppConfig, *, sync_prompts: bool = False) -> bool:
+    """补齐新增内置默认分类，并按需同步内置规则默认提示词。"""
+    changed = False
+    existing_by_name = {c.name: c for c in cfg.categories}
+
+    for rule in default_categories():
+        existing = existing_by_name.get(rule.name)
+        if existing is None:
+            insert_idx = next(
+                (i for i, item in enumerate(cfg.categories) if item.hide_from_timeline),
+                len(cfg.categories),
+            )
+            cloned = rule.model_copy(deep=True)
+            cfg.categories.insert(insert_idx, cloned)
+            existing_by_name[rule.name] = cloned
+            changed = True
+        elif sync_prompts and existing.builtin and existing.prompts != rule.prompts:
+            existing.prompts = list(rule.prompts)
+            changed = True
+
+    return changed
+
+
 def load_config(config_path: Path) -> AppConfig:
-    """加载配置文件；若不存在则自动写入默认配置。"""
+    """加载配置文件；若不存在则自动写入默认配置，并补齐新增内置分类。"""
     if not config_path.exists():
         cfg = build_default_config()
         save_config(cfg, config_path)
@@ -130,6 +166,8 @@ def load_config(config_path: Path) -> AppConfig:
     cfg = AppConfig.model_validate(raw)
     if not cfg.categories:
         cfg.categories = default_categories()
+        save_config(cfg, config_path)
+    elif ensure_builtin_categories(cfg, sync_prompts=False):
         save_config(cfg, config_path)
     return cfg
 

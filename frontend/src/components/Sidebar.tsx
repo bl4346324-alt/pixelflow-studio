@@ -20,6 +20,7 @@ const CATEGORY_ICONS: Record<string, string> = {
   自然风光: "🏔️",
   街拍: "🌃",
   美食: "🍽️",
+  宠物: "🐾",
   截图与文档: "📄",
 };
 

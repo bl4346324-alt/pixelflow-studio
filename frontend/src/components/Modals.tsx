@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { api } from "../services/api";
+import { api, getApiBase, getStoredServerUrl, setStoredServerUrl, testServerConnection } from "../services/api";
 import type {
   AgentConfigUpdatePayload,
   AgentProvider,
@@ -942,6 +942,135 @@ export const DeleteConfirmModal: React.FC<{
               {isDeleting ? "删除中..." : "⚠️ 彻底删除原图与全部记录"}
             </button>
           </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* --------------------------------------------------------------------------
+ * Modal 7: LAN / Mobile Server Connection (Android APK & Browser Sync)
+ * -------------------------------------------------------------------------- */
+export const ServerConnectionModal: React.FC<{
+  open: boolean;
+  onClose: () => void;
+  onConnected: () => void;
+}> = ({ open, onClose, onConnected }) => {
+  const [urlInput, setUrlInput] = useState("");
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<{ ok: boolean; msg: string } | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setUrlInput(getStoredServerUrl() || getApiBase() || "");
+    setTestResult(null);
+  }, [open]);
+
+  if (!open) return null;
+
+  const activeBase = getApiBase() || "同源服务（桌面/Vite 代理）";
+
+  return (
+    <div className="modal-backdrop open" onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="modal">
+        <div className="modal-header">
+          <div className="modal-title">📡 桌面端服务连接设置（Android / 局域网协同）</div>
+          <button className="modal-close" onClick={onClose}>×</button>
+        </div>
+
+        <div className="modal-body">
+          <div className="check-card" style={{ flexDirection: "column", alignItems: "stretch", gap: "8px" }}>
+            <div style={{ fontSize: "12px", color: "var(--text-secondary)" }}>
+              当前生效服务端：<code>{activeBase}</code>
+            </div>
+            <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+              <input
+                className="form-input"
+                style={{ flex: 1, minWidth: "200px" }}
+                value={urlInput}
+                onChange={(e) => setUrlInput(e.target.value)}
+                placeholder="例如：http://192.168.1.100:8000"
+              />
+              <button
+                className="btn btn-primary"
+                disabled={testing}
+                onClick={async () => {
+                  setTesting(true);
+                  setTestResult(null);
+                  try {
+                    const health = await testServerConnection(urlInput);
+                    setStoredServerUrl(urlInput);
+                    setTestResult({
+                      ok: true,
+                      msg: `已连通（状态: ${health.status} · 图库 ${health.library_root}）`,
+                    });
+                    onConnected();
+                  } catch (err) {
+                    setTestResult({ ok: false, msg: `连接失败：${String(err)}` });
+                  } finally {
+                    setTesting(false);
+                  }
+                }}
+              >
+                {testing ? "⏳ 测试中..." : "测试并保存"}
+              </button>
+              <button
+                className="btn"
+                disabled={testing}
+                onClick={() => {
+                  setStoredServerUrl("");
+                  setUrlInput(getApiBase());
+                  setTestResult({ ok: true, msg: "已恢复本机默认服务地址" });
+                  onConnected();
+                }}
+              >
+                恢复默认
+              </button>
+            </div>
+
+            {testResult && (
+              <div
+                style={{
+                  fontSize: "11.5px",
+                  padding: "7px 9px",
+                  borderRadius: "6px",
+                  background: testResult.ok ? "rgba(16, 185, 129, 0.14)" : "rgba(239, 68, 68, 0.14)",
+                  color: testResult.ok ? "#6ee7b7" : "#fca5a5",
+                }}
+              >
+                {testResult.ok ? "✅ " : "❌ "}
+                {testResult.msg}
+              </div>
+            )}
+          </div>
+
+          <div
+            style={{
+              fontSize: "11.5px",
+              color: "var(--text-secondary)",
+              lineHeight: 1.65,
+              background: "var(--bg-elevated)",
+              padding: "10px 12px",
+              borderRadius: "8px",
+              border: "1px solid var(--border-subtle)",
+            }}
+          >
+            <div style={{ fontWeight: 600, color: "var(--text-primary)", marginBottom: "4px" }}>
+              手机端（Android APK / 手机浏览器）连入电脑图库步骤：
+            </div>
+            <div>1. 确保手机与 Mac / Windows 电脑连入同一个 Wi-Fi 局域网；</div>
+            <div>
+              2. 在电脑端启动带局域网监听的服务：<code>python scripts/dev.py --lan</code>（或 Sidecar 传 <code>--host 0.0.0.0</code>）；
+            </div>
+            <div>
+              3. 将终端打印的 <code>http://&lt;电脑局域网IP&gt;:8000</code> 填入上方并点击「测试并保存」，即可在手机看图、搜图、调色并上传照片到 <code>Inbox_Mobile/</code>。
+            </div>
+          </div>
+        </div>
+
+        <div className="modal-footer">
+          <span style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>配置缓存在本地浏览器 / App 存储中</span>
+          <button className="btn btn-primary" onClick={onClose}>完成</button>
         </div>
       </div>
     </div>

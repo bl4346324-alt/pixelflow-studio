@@ -103,3 +103,45 @@ def test_offline_chinese_natural_language_search_end_to_end(tmp_path: Path) -> N
     assert len(hits_shot) == 2
     assert hits_shot[0].photo["id"] == res_shot["photo"]["id"]
     assert hits_shot[0].score > hits_shot[1].score
+
+
+def test_pet_category_blocks_yunet_false_face_shortcut() -> None:
+    from types import SimpleNamespace
+
+    from app.core import build_default_config
+
+    class _FakePetFaceDetector:
+        is_available = True
+
+        def detect_rgb(self, rgb: np.ndarray, *, score_threshold: float = 0.65):
+            return [SimpleNamespace(area_ratio=0.08, confidence=0.82, to_dict=lambda: {"x": 10, "y": 10, "w": 60, "h": 60})]
+
+    class _FakeAnimalClipEngine:
+        is_available = True
+
+        def encode_image_rgb(self, rgb: np.ndarray) -> np.ndarray:
+            vec = np.zeros(4, dtype=np.float32)
+            vec[0] = 1.0
+            return vec
+
+        def get_prompt_matrix(self, category_prompts: list[tuple[str, list[str]]]):
+            names = [name for name, _ in category_prompts]
+            mat = np.zeros((len(names), 4), dtype=np.float32)
+            for idx, name in enumerate(names):
+                if name in {"__animal__", "宠物"}:
+                    mat[idx, 0] = 0.90
+                elif name in {"__human__", "人像"}:
+                    mat[idx, 0] = 0.15
+                else:
+                    mat[idx, 0] = 0.05
+            return names, mat
+
+    cfg = build_default_config()
+    clf = OfflineSceneClassifier(
+        face_detector=_FakePetFaceDetector(),  # type: ignore[arg-type]
+        clip_engine=_FakeAnimalClipEngine(),  # type: ignore[arg-type]
+    )
+    out = clf.classify_rgb(np.zeros((120, 120, 3), dtype=np.uint8), cfg, has_camera_exif=True)
+    assert out.category == "宠物"
+    assert out.confidence >= cfg.confidence_threshold
+    assert out.faces == []

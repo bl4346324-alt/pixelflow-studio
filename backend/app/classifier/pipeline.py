@@ -93,14 +93,10 @@ class OfflineSceneClassifier:
             image_vec = self.clip_engine.encode_image_rgb(rgb)
             emb_bytes = image_vec.astype(np.float32).tobytes()
 
-        # 2.5 动物/宠物防误判护栏：若用户未自定义宠物分类，过滤 YuNet 在猫狗脸上的误触发
-        has_pet_category = any(
-            ("宠" in c.name or "动物" in c.name or "pet" in c.name.lower() or "animal" in c.name.lower())
-            for c in config.categories
-        )
+        # 2.5 动物/宠物防误判护栏：过滤 YuNet 在猫狗正脸上的误触发，并避免宠物特写与“人像”竞争失分
         is_animal_subject = False
         animal_sim = 0.0
-        if image_vec is not None and not has_pet_category:
+        if image_vec is not None:
             _, guard_mat = self.clip_engine.get_prompt_matrix(_PORTRAIT_GUARD_PROMPTS)
             guard_sims = (guard_mat @ image_vec).astype(np.float32)
             human_sim = float(guard_sims[0])
@@ -142,7 +138,7 @@ class OfflineSceneClassifier:
 
         raw_sims = (text_matrix @ image_vec).astype(np.float32)
 
-        # 动物主体在无“宠物”分类时压制“人像”相似度，使其归入待确认而非误判人像
+        # 动物主体压制“人像”相似度：已配置“宠物”时让宠物稳居首位，未配置时使其退入待确认而非误判人像
         if is_animal_subject and "人像" in cat_names:
             idx_portrait = cat_names.index("人像")
             if animal_sim > float(raw_sims[idx_portrait]):

@@ -13,7 +13,7 @@ from PIL import Image
 from pydantic import BaseModel, Field
 
 from app.agent import open_psd_in_system
-from app.core.config import default_categories, save_config
+from app.core.config import ensure_builtin_categories, save_config
 from app.core.file_ops import atomic_move_file, resolve_non_conflicting_path
 from app.grading import BuiltinGradingEngine, GradingParams
 from app.watcher import extract_photo_metadata, is_raw_file, load_image_rgb
@@ -354,12 +354,9 @@ def reclassify_all_photos(
 
     if opts.sync_builtin_prompts:
         cfg = runtime.config
-        defaults_by_name = {c.name: c.prompts for c in default_categories()}
-        for rule in cfg.categories:
-            if rule.builtin and rule.name in defaults_by_name:
-                rule.prompts = list(defaults_by_name[rule.name])
-        save_config(cfg, runtime.paths.config_path)
-        runtime.reload_config()
+        if ensure_builtin_categories(cfg, sync_prompts=True):
+            save_config(cfg, runtime.paths.config_path)
+            runtime.reload_config()
 
     all_items: list[dict[str, Any]] = []
     offset = 0

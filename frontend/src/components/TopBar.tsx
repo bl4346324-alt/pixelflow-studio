@@ -11,6 +11,7 @@ interface TopBarProps {
   onSearchChange: (q: string) => void;
   onClearSearch: () => void;
   onOpenWorkspaceTree: () => void;
+  onOpenServerConfig: () => void;
   onOpenEnvCheck: () => void;
   onScanOrUploadClick: () => void;
   onOpenCategoryConfig: () => void;
@@ -19,6 +20,7 @@ interface TopBarProps {
 
 const SAMPLE_QUERIES = [
   "海边日落",
+  "可爱小猫小狗宠物",
   "穿白色衣服的人像",
   "暖光人像",
   "雨夜霓虹街拍",
@@ -36,6 +38,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onSearchChange,
   onClearSearch,
   onOpenWorkspaceTree,
+  onOpenServerConfig,
   onOpenEnvCheck,
   onScanOrUploadClick,
   onOpenCategoryConfig,
@@ -163,6 +166,10 @@ export const TopBar: React.FC<TopBarProps> = ({
         <button className={badgeClass} onClick={onOpenEnvCheck} title="点击查看 FR-300 本地依赖与权限自检详情">
           <span className="pulse-dot" />
           <span>{badgeText}</span>
+        </button>
+
+        <button className="btn" onClick={onOpenServerConfig} title="配置本机或局域网桌面服务端地址（供 Android 端连入）">
+          <span>📡 连接</span>
         </button>
 
         <button
