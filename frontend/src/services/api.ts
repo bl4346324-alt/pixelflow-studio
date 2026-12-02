@@ -25,6 +25,9 @@ export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
+let activeBridgeSource = "";
+let activeBridgeTarget = "";
+
 export function normalizeServerUrl(raw: string): string {
   const trimmed = raw.trim().replace(/\/+$/, "");
   if (!trimmed) return "";
@@ -49,23 +52,64 @@ export function setStoredServerUrl(url: string): void {
       window.localStorage.setItem(SERVER_URL_STORAGE_KEY, clean);
     } else {
       window.localStorage.removeItem(SERVER_URL_STORAGE_KEY);
+      activeBridgeSource = "";
+      activeBridgeTarget = "";
     }
   } catch {
     // ignore storage errors
   }
 }
 
-// 优先级：构建时 VITE_API_BASE > 用户手动配置的局域网主机 > 桌面 Tauri 本地 Sidecar > 同源代理
-export function getApiBase(): string {
+export function getConfiguredServerUrl(): string {
   const envBase = normalizeServerUrl(String(import.meta.env.VITE_API_BASE || ""));
-  if (envBase) return envBase;
-  const stored = getStoredServerUrl();
-  if (stored) return stored;
+  return envBase || getStoredServerUrl();
+}
+
+export function shouldUseLanBridge(rawUrl: string): boolean {
+  if (!isTauriRuntime() || !rawUrl) return false;
+  const clean = normalizeServerUrl(rawUrl);
+  if (!clean.toLowerCase().startsWith("http://")) return false;
+  const authority = clean.slice("http://".length).split("/")[0].toLowerCase();
+  const host = authority.startsWith("[")
+    ? authority.slice(1, Math.max(1, authority.indexOf("]")))
+    : authority.split(":")[0];
+  return Boolean(host) && host !== "127.0.0.1" && host !== "localhost" && host !== "::1";
+}
+
+export function isBridgePending(): boolean {
+  const raw = getConfiguredServerUrl();
+  return Boolean(raw && shouldUseLanBridge(raw) && activeBridgeSource !== raw);
+}
+
+export async function resolveServerBridge(explicitUrl?: string): Promise<string> {
+  const raw = normalizeServerUrl(explicitUrl ?? getConfiguredServerUrl());
+  if (!raw) return isTauriRuntime() ? "http://127.0.0.1:8000" : "";
+  if (!shouldUseLanBridge(raw)) return raw;
+  if (activeBridgeSource === raw && activeBridgeTarget) {
+    return activeBridgeTarget;
+  }
+  const { invoke } = await import("@tauri-apps/api/core");
+  const bridged = await invoke<string>("prepare_lan_bridge", { targetUrl: raw });
+  activeBridgeSource = raw;
+  activeBridgeTarget = bridged;
+  return bridged;
+}
+
+// 优先级：Android/Tauri 原生 127.0.0.1 桥接 > VITE_API_BASE > 用户手动配置的局域网主机 > 桌面本地 Sidecar > 同源代理
+export function getApiBase(): string {
+  const raw = getConfiguredServerUrl();
+  if (raw) {
+    if (shouldUseLanBridge(raw) && activeBridgeSource === raw && activeBridgeTarget) {
+      return activeBridgeTarget;
+    }
+    return raw;
+  }
   return isTauriRuntime() ? "http://127.0.0.1:8000" : "";
 }
 
 export async function testServerConnection(serverUrl: string): Promise<HealthResponse> {
-  const base = normalizeServerUrl(serverUrl);
+  const clean = normalizeServerUrl(serverUrl);
+  const base = clean ? await resolveServerBridge(clean) : "";
   const url = base ? `${base}/api/health` : "/api/health";
   const resp = await fetch(url, { headers: { "Content-Type": "application/json" } });
   if (!resp.ok) {

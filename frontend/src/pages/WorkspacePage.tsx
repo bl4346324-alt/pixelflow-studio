@@ -14,7 +14,14 @@ import {
 } from "../components/Modals";
 import { Sidebar, type NavScope } from "../components/Sidebar";
 import { TopBar } from "../components/TopBar";
-import { api, connectEventsWs, getStoredServerUrl, isTauriRuntime } from "../services/api";
+import {
+  api,
+  connectEventsWs,
+  getStoredServerUrl,
+  isBridgePending,
+  isTauriRuntime,
+  resolveServerBridge,
+} from "../services/api";
 import type {
   AgentMode,
   AgentPublicConfig,
@@ -76,6 +83,7 @@ export const WorkspacePage: React.FC = () => {
   const [modalTreeOpen, setModalTreeOpen] = useState(false);
   const [modalServerOpen, setModalServerOpen] = useState(false);
   const [serverEpoch, setServerEpoch] = useState(0);
+  const [bridgeReadyCount, setBridgeReadyCount] = useState(0);
   const [connectionError, setConnectionError] = useState(false);
   const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() => {
     if (typeof window === "undefined") return false;
@@ -167,6 +175,9 @@ export const WorkspacePage: React.FC = () => {
 
     const connectWithRetry = async () => {
       try {
+        await resolveServerBridge();
+        if (cancelled) return;
+        setBridgeReadyCount((v) => v + 1);
         await loadMetadata();
         if (cancelled) return;
         hasConnectedOnceRef.current = true;
@@ -208,6 +219,7 @@ export const WorkspacePage: React.FC = () => {
   }, [loadMetadata, loadPhotos, pushToast, serverEpoch]);
 
   useEffect(() => {
+    if (isBridgePending()) return;
     const timer = window.setTimeout(() => {
       loadPhotos().catch((err) => {
         if (hasConnectedOnceRef.current || !isTauriRuntime() || getStoredServerUrl()) {
@@ -216,10 +228,11 @@ export const WorkspacePage: React.FC = () => {
       });
     }, searchQuery ? 200 : 0);
     return () => window.clearTimeout(timer);
-  }, [loadPhotos, searchQuery, pushToast, serverEpoch]);
+  }, [loadPhotos, searchQuery, pushToast, serverEpoch, bridgeReadyCount]);
 
   // WebSocket 实时事件同步
   useEffect(() => {
+    if (isBridgePending()) return;
     const disconnect = connectEventsWs((evt) => {
       if (evt.type === "photo.ingested") {
         const photo = evt.payload.photo as PhotoRecord | undefined;

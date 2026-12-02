@@ -1,5 +1,11 @@
 import React, { useEffect, useState } from "react";
-import { api, getApiBase, getStoredServerUrl, setStoredServerUrl, testServerConnection } from "../services/api";
+import {
+  api,
+  getApiBase,
+  getConfiguredServerUrl,
+  setStoredServerUrl,
+  testServerConnection,
+} from "../services/api";
 import type {
   AgentConfigUpdatePayload,
   AgentProvider,
@@ -966,14 +972,14 @@ export const ServerConnectionModal: React.FC<{
 
   useEffect(() => {
     if (!open) return;
-    setUrlInput(getStoredServerUrl() || getApiBase() || "");
+    setUrlInput(getConfiguredServerUrl() || getApiBase() || "");
     setTestResult(null);
     setCopiedUrl(null);
   }, [open]);
 
   if (!open) return null;
 
-  const activeBase = getApiBase() || "同源服务（桌面/Vite 代理）";
+  const activeBase = getConfiguredServerUrl() || getApiBase() || "同源服务（桌面/Vite 代理）";
   const lanUrls = health?.lan_urls || [];
 
   const handleCopyLanUrl = async (url: string) => {

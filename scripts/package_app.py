@@ -35,6 +35,18 @@ def _resolve_pnpm_or_npm() -> list[str]:
     raise RuntimeError("Neither pnpm nor npm found in PATH.")
 
 
+NETWORK_SECURITY_CONFIG_XML = """<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="user" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
+"""
+
+
 def patch_android_manifest(manifest_path: Path = ANDROID_MANIFEST) -> bool:
     """为 Tauri 生成的 AndroidManifest.xml 开启明文局域网 HTTP 访问权限，使手机可直连电脑端 http://192.168.x.x:8000。"""
     if not manifest_path.is_file():
@@ -42,29 +54,78 @@ def patch_android_manifest(manifest_path: Path = ANDROID_MANIFEST) -> bool:
     content = manifest_path.read_text(encoding="utf-8")
     updated = content
 
-    if re.search(r'android:usesCleartextTraffic\s*=\s*["\']true["\']', updated):
-        return False
-
-    # Tauri v2 默认模板自带 `android:usesCleartextTraffic="${usesCleartextTraffic}"`，
-    # Release 构建下该占位符默认为 false，必须显式替换为 `"true"` 才允许局域网 HTTP 请求。
-    updated, replaced = re.subn(
-        r'android:usesCleartextTraffic\s*=\s*["\'][^"\']*["\']',
-        'android:usesCleartextTraffic="true"',
-        updated,
-        count=1,
-    )
-    if replaced == 0:
-        updated, count = re.subn(
-            r"(<application\b[^>]*)(>)",
-            r'\1\n        android:usesCleartextTraffic="true"\2',
+    if "android.permission.ACCESS_NETWORK_STATE" not in updated:
+        updated, perm_added = re.subn(
+            r"(<uses-permission\s+android:name=\"android\.permission\.INTERNET\"\s*/>)",
+            r'\1\n    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />',
             updated,
             count=1,
         )
-        if count == 0:
-            return False
+        if perm_added == 0:
+            updated = re.sub(
+                r"(<manifest\b[^>]*>)",
+                r'\1\n    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />',
+                updated,
+                count=1,
+            )
 
+    if not re.search(r'android:usesCleartextTraffic\s*=\s*["\']true["\']', updated):
+        # Tauri v2 默认模板自带 `android:usesCleartextTraffic="${usesCleartextTraffic}"`，
+        # Release 构建下该占位符默认为 false，必须显式替换为 `"true"` 才允许局域网 HTTP 请求。
+        updated, replaced = re.subn(
+            r'android:usesCleartextTraffic\s*=\s*["\'][^"\']*["\']',
+            'android:usesCleartextTraffic="true"',
+            updated,
+            count=1,
+        )
+        if replaced == 0:
+            updated, _ = re.subn(
+                r"(<application\b[^>]*)(>)",
+                r'\1\n        android:usesCleartextTraffic="true"\2',
+                updated,
+                count=1,
+            )
+
+    if "android:networkSecurityConfig" not in updated:
+        updated, _ = re.subn(
+            r"(<application\b[^>]*)(>)",
+            r'\1\n        android:networkSecurityConfig="@xml/network_security_config"\2',
+            updated,
+            count=1,
+        )
+
+    if updated == content:
+        return False
     manifest_path.write_text(updated, encoding="utf-8")
     return True
+
+
+def patch_android_project(android_gen_dir: Path = ANDROID_GEN_DIR) -> bool:
+    """全面修补 Android 工程：Manifest + network_security_config + Gradle Release 明文 HTTP 占位符。"""
+    changed = False
+    manifest_path = android_gen_dir / "app" / "src" / "main" / "AndroidManifest.xml"
+    if patch_android_manifest(manifest_path):
+        changed = True
+
+    net_sec_path = android_gen_dir / "app" / "src" / "main" / "res" / "xml" / "network_security_config.xml"
+    if android_gen_dir.is_dir():
+        net_sec_path.parent.mkdir(parents=True, exist_ok=True)
+        if not net_sec_path.is_file() or net_sec_path.read_text(encoding="utf-8") != NETWORK_SECURITY_CONFIG_XML:
+            net_sec_path.write_text(NETWORK_SECURITY_CONFIG_XML, encoding="utf-8")
+            changed = True
+
+    gradle_path = android_gen_dir / "app" / "build.gradle.kts"
+    if gradle_path.is_file():
+        gradle_text = gradle_path.read_text(encoding="utf-8")
+        patched_gradle = gradle_text.replace(
+            'manifestPlaceholders["usesCleartextTraffic"] = "false"',
+            'manifestPlaceholders["usesCleartextTraffic"] = "true"',
+        )
+        if patched_gradle != gradle_text:
+            gradle_path.write_text(patched_gradle, encoding="utf-8")
+            changed = True
+
+    return changed
 
 
 def _read_tauri_version() -> str:
@@ -237,8 +298,8 @@ def main(argv: list[str] | None = None) -> int:
     subprocess.run(["pnpm", "build"], cwd=str(FRONTEND_DIR), check=True)
     if not ANDROID_GEN_DIR.is_dir():
         subprocess.run([*exec_prefix, "tauri", "android", "init"], cwd=str(FRONTEND_DIR), check=True)
-    if patch_android_manifest():
-        print(f"Patched AndroidManifest.xml (usesCleartextTraffic=true): {ANDROID_MANIFEST}")
+    if patch_android_project():
+        print(f"Patched AndroidManifest.xml & network_security_config: {ANDROID_MANIFEST}")
     subprocess.run([*exec_prefix, "tauri", "android", "build", "--apk"], cwd=str(FRONTEND_DIR), check=True)
     return 0
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncIterator
@@ -45,15 +46,14 @@ def create_app(
 
     app = FastAPI(
         title="PixelFlow Studio Backend",
-        version="0.1.2",
+        version="0.1.3",
         description="本地智能分类与双引擎 AI 修图工作台后端服务",
         lifespan=lifespan,
     )
     app.state.runtime = runtime
 
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=[
+    cors_kwargs: dict[str, object] = {
+        "allow_origins": [
             "http://localhost:1420",
             "http://127.0.0.1:1420",
             "http://localhost:5173",
@@ -64,7 +64,7 @@ def create_app(
             "http://tauri.localhost",
             "https://tauri.localhost",
         ],
-        allow_origin_regex=(
+        "allow_origin_regex": (
             r"^https?://("
             r"localhost|127\.0\.0\.1|tauri\.localhost|"
             r"192\.168\.\d+\.\d+|"
@@ -75,10 +75,21 @@ def create_app(
             r"[a-zA-Z0-9.-]+\.ts\.net"
             r")(:\d+)?$"
         ),
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+        "allow_credentials": True,
+        "allow_methods": ["*"],
+        "allow_headers": ["*"],
+    }
+    if "allow_private_network" in inspect.signature(CORSMiddleware.__init__).parameters:
+        cors_kwargs["allow_private_network"] = True
+    else:
+        @app.middleware("http")
+        async def allow_private_network_middleware(request, call_next):
+            response = await call_next(request)
+            if request.headers.get("access-control-request-private-network", "").lower() == "true":
+                response.headers["Access-Control-Allow-Private-Network"] = "true"
+            return response
+
+    app.add_middleware(CORSMiddleware, **cors_kwargs)
 
     app.include_router(system_router)
     app.include_router(workspace_router)

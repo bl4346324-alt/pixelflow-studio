@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { api, getApiBase, getPhotoFileUrl } from "../services/api";
+import { api, getApiBase, getConfiguredServerUrl, getPhotoFileUrl } from "../services/api";
 import type {
   CategoryRule,
   GalleryCardItem,
@@ -151,7 +151,7 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
   }, []);
 
   const isConnected = Boolean(health && !connectionError);
-  const serverLabel = getApiBase() || "本机直连";
+  const serverLabel = getConfiguredServerUrl() || getApiBase() || "本机直连";
   const activeCard = lightboxIdx !== null ? cards[lightboxIdx] ?? null : null;
 
   // 按拍摄年月自然分组（保持原生相册浏览节奏）

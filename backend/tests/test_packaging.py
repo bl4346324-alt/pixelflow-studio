@@ -118,9 +118,26 @@ def test_sidecar_builder_and_manifest_patch(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     assert pkg_mod.patch_android_manifest(manifest_placeholder) is True
-    assert 'android:usesCleartextTraffic="true"' in manifest_placeholder.read_text(encoding="utf-8")
-    assert "${usesCleartextTraffic}" not in manifest_placeholder.read_text(encoding="utf-8")
+    text_after = manifest_placeholder.read_text(encoding="utf-8")
+    assert 'android:usesCleartextTraffic="true"' in text_after
+    assert 'android:networkSecurityConfig="@xml/network_security_config"' in text_after
+    assert "${usesCleartextTraffic}" not in text_after
     assert pkg_mod.patch_android_manifest(manifest_placeholder) is False
+
+    gen_android = tmp_path / "gen_android"
+    app_main = gen_android / "app" / "src" / "main"
+    app_main.mkdir(parents=True, exist_ok=True)
+    (app_main / "AndroidManifest.xml").write_text(
+        '<manifest><uses-permission android:name="android.permission.INTERNET" /><application android:usesCleartextTraffic="${usesCleartextTraffic}"></application></manifest>',
+        encoding="utf-8",
+    )
+    (gen_android / "app" / "build.gradle.kts").write_text(
+        'defaultConfig { manifestPlaceholders["usesCleartextTraffic"] = "false" }',
+        encoding="utf-8",
+    )
+    assert pkg_mod.patch_android_project(gen_android) is True
+    assert (app_main / "res" / "xml" / "network_security_config.xml").is_file()
+    assert 'manifestPlaceholders["usesCleartextTraffic"] = "true"' in (gen_android / "app" / "build.gradle.kts").read_text(encoding="utf-8")
 
 
 def test_android_tauri_and_lan_cors_headers(tmp_path: Path) -> None:
@@ -145,6 +162,17 @@ def test_android_tauri_and_lan_cors_headers(tmp_path: Path) -> None:
             assert resp.headers.get("access-control-allow-origin") == origin
             assert isinstance(resp.json().get("lan_urls"), list)
 
+        pna = client.options(
+            "/api/health",
+            headers={
+                "Origin": "http://tauri.localhost",
+                "Access-Control-Request-Method": "GET",
+                "Access-Control-Request-Private-Network": "true",
+            },
+        )
+        assert pna.status_code == 200
+        assert pna.headers.get("access-control-allow-private-network") == "true"
+
 
 def test_github_release_workflow_yaml_valid() -> None:
     import yaml
@@ -157,5 +185,5 @@ def test_github_release_workflow_yaml_valid() -> None:
     raw_text = wf_path.read_text(encoding="utf-8")
     assert "scripts/download_models.py" in raw_text
     assert "scripts/build_sidecar.py" in raw_text
-    assert "patch_android_manifest" in raw_text
+    assert "patch_android_project" in raw_text
     assert "softprops/action-gh-release@v2" in raw_text

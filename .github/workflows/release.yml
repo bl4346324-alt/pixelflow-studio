@@ -205,7 +205,7 @@ jobs:
         shell: bash
         run: |
           pnpm --dir frontend exec tauri android init --ci --skip-targets-install
-          python3 -c "from pathlib import Path; import sys; sys.path.insert(0, 'scripts'); from package_app import patch_android_manifest; patch_android_manifest(Path('frontend/src-tauri/gen/android/app/src/main/AndroidManifest.xml'))"
+          python3 -c "from pathlib import Path; import sys; sys.path.insert(0, 'scripts'); from package_app import patch_android_project; patch_android_project(Path('frontend/src-tauri/gen/android'))"
 
       - name: Build and sign Android APK
         shell: bash
