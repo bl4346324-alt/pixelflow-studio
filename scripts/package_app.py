@@ -54,20 +54,24 @@ def patch_android_manifest(manifest_path: Path = ANDROID_MANIFEST) -> bool:
     content = manifest_path.read_text(encoding="utf-8")
     updated = content
 
-    if "android.permission.ACCESS_NETWORK_STATE" not in updated:
-        updated, perm_added = re.subn(
-            r"(<uses-permission\s+android:name=\"android\.permission\.INTERNET\"\s*/>)",
-            r'\1\n    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />',
-            updated,
-            count=1,
-        )
-        if perm_added == 0:
-            updated = re.sub(
-                r"(<manifest\b[^>]*>)",
-                r'\1\n    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />',
+    for extra_perm in (
+        "android.permission.ACCESS_NETWORK_STATE",
+        "android.permission.ACCESS_LOCAL_NETWORK",
+    ):
+        if extra_perm not in updated:
+            updated, perm_added = re.subn(
+                r'(<uses-permission\s+android:name="android\.permission\.INTERNET"\s*/>)',
+                rf'\1\n    <uses-permission android:name="{extra_perm}" />',
                 updated,
                 count=1,
             )
+            if perm_added == 0:
+                updated = re.sub(
+                    r"(<manifest\b[^>]*>)",
+                    rf'\1\n    <uses-permission android:name="{extra_perm}" />',
+                    updated,
+                    count=1,
+                )
 
     if not re.search(r'android:usesCleartextTraffic\s*=\s*["\']true["\']', updated):
         # Tauri v2 默认模板自带 `android:usesCleartextTraffic="${usesCleartextTraffic}"`，
@@ -120,6 +124,13 @@ def patch_android_project(android_gen_dir: Path = ANDROID_GEN_DIR) -> bool:
         patched_gradle = gradle_text.replace(
             'manifestPlaceholders["usesCleartextTraffic"] = "false"',
             'manifestPlaceholders["usesCleartextTraffic"] = "true"',
+        )
+        # Android 17 (API 37) 默认拦截所有未通过动态弹窗授权的局域网请求（LNP 直接丢包超时）；
+        # 将 targetSdk 锁定为 35（Android 15），在保持原生兼容性的同时让 INTERNET 隐式允许局域网直连。
+        patched_gradle = re.sub(
+            r"\btargetSdk\s*=\s*(?:3[6-9]|[4-9]\d)\b",
+            "targetSdk = 35",
+            patched_gradle,
         )
         if patched_gradle != gradle_text:
             gradle_path.write_text(patched_gradle, encoding="utf-8")

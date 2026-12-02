@@ -132,12 +132,16 @@ def test_sidecar_builder_and_manifest_patch(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     (gen_android / "app" / "build.gradle.kts").write_text(
-        'defaultConfig { manifestPlaceholders["usesCleartextTraffic"] = "false" }',
+        'defaultConfig { targetSdk = 37; manifestPlaceholders["usesCleartextTraffic"] = "false" }',
         encoding="utf-8",
     )
     assert pkg_mod.patch_android_project(gen_android) is True
     assert (app_main / "res" / "xml" / "network_security_config.xml").is_file()
-    assert 'manifestPlaceholders["usesCleartextTraffic"] = "true"' in (gen_android / "app" / "build.gradle.kts").read_text(encoding="utf-8")
+    gradle_after = (gen_android / "app" / "build.gradle.kts").read_text(encoding="utf-8")
+    assert 'manifestPlaceholders["usesCleartextTraffic"] = "true"' in gradle_after
+    assert "targetSdk = 35" in gradle_after
+    manifest_after = (app_main / "AndroidManifest.xml").read_text(encoding="utf-8")
+    assert "android.permission.ACCESS_LOCAL_NETWORK" in manifest_after
 
 
 def test_android_tauri_and_lan_cors_headers(tmp_path: Path) -> None:
