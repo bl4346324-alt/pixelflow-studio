@@ -50,6 +50,15 @@ def test_tauri_icons_and_platform_split_configs() -> None:
         plat_conf = json.loads((tauri_dir / f"tauri.{plat}.conf.json").read_text(encoding="utf-8"))
         assert plat_conf["bundle"]["externalBin"] == ["binaries/pixelflow-backend"]
 
+    mac_conf = json.loads((tauri_dir / "tauri.macos.conf.json").read_text(encoding="utf-8"))
+    assert mac_conf["bundle"]["macOS"]["signingIdentity"] == "-"
+    assert mac_conf["bundle"]["macOS"]["hardenedRuntime"] is False
+    assert mac_conf["bundle"]["macOS"]["entitlements"] == "Entitlements.plist"
+
+    ent_plist = (tauri_dir / "Entitlements.plist").read_text(encoding="utf-8")
+    assert "com.apple.security.cs.allow-jit" in ent_plist
+    assert "com.apple.security.cs.disable-library-validation" in ent_plist
+
     android_conf = json.loads((tauri_dir / "tauri.android.conf.json").read_text(encoding="utf-8"))
     assert android_conf["bundle"]["android"]["minSdkVersion"] >= 24
 
@@ -102,6 +111,16 @@ def test_sidecar_builder_and_manifest_patch(tmp_path: Path) -> None:
     assert pkg_mod.patch_android_manifest(manifest) is True
     assert 'android:usesCleartextTraffic="true"' in manifest.read_text(encoding="utf-8")
     assert pkg_mod.patch_android_manifest(manifest) is False
+
+    manifest_placeholder = tmp_path / "AndroidManifestPlaceholder.xml"
+    manifest_placeholder.write_text(
+        '<manifest><application android:label="PixelFlow Studio" android:usesCleartextTraffic="${usesCleartextTraffic}"></application></manifest>',
+        encoding="utf-8",
+    )
+    assert pkg_mod.patch_android_manifest(manifest_placeholder) is True
+    assert 'android:usesCleartextTraffic="true"' in manifest_placeholder.read_text(encoding="utf-8")
+    assert "${usesCleartextTraffic}" not in manifest_placeholder.read_text(encoding="utf-8")
+    assert pkg_mod.patch_android_manifest(manifest_placeholder) is False
 
 
 def test_android_tauri_and_lan_cors_headers(tmp_path: Path) -> None:

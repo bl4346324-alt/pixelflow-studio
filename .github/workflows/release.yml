@@ -105,7 +105,12 @@ jobs:
         env:
           CI: "true"
         run: |
-          pnpm --dir frontend exec tauri build --ci
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            pnpm --dir frontend exec tauri build --ci --bundles app
+            "$VENV_PY" -c "from pathlib import Path; import os, sys; sys.path.insert(0, 'scripts'); from package_app import create_macos_dmg, sign_and_verify_macos_app; app = Path('frontend/src-tauri/target/release/bundle/macos/PixelFlow Studio.app'); ent = Path('frontend/src-tauri/Entitlements.plist'); ident = os.environ.get('APPLE_SIGNING_IDENTITY') or '-'; sign_and_verify_macos_app(app, entitlements=ent, identity=ident); create_macos_dmg(app, Path('frontend/src-tauri/target/release/bundle/dmg/PixelFlow-Studio-macos-arm64.dmg'))"
+          else
+            pnpm --dir frontend exec tauri build --ci
+          fi
 
       - name: Stage release desktop artifacts
         shell: bash

@@ -2269,6 +2269,13 @@
     @media (max-width: 768px) {
       .modal,
       .modal.wide {
+        --bg-base: #ffffff;
+        --bg-elevated: #f9fafb;
+        --bg-hover: #f3f4f6;
+        --text-primary: #111827;
+        --text-secondary: #374151;
+        --text-muted: #6b7280;
+        --border-subtle: #e5e7eb;
         width: 94vw;
         max-width: 94vw;
         max-height: 88dvh;

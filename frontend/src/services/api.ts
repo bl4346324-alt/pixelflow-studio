@@ -21,7 +21,7 @@ import type {
 
 const SERVER_URL_STORAGE_KEY = "pixelflow.server_url";
 
-function isTauriRuntime(): boolean {
+export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 

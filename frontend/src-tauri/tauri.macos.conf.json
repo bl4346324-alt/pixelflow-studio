@@ -3,6 +3,11 @@
   "bundle": {
     "externalBin": [
       "binaries/pixelflow-backend"
-    ]
+    ],
+    "macOS": {
+      "signingIdentity": "-",
+      "hardenedRuntime": false,
+      "entitlements": "Entitlements.plist"
+    }
   }
 }

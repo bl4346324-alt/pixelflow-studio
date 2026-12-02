@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import platform
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,18 +40,89 @@ def patch_android_manifest(manifest_path: Path = ANDROID_MANIFEST) -> bool:
     if not manifest_path.is_file():
         return False
     content = manifest_path.read_text(encoding="utf-8")
-    if "usesCleartextTraffic" in content:
+    updated = content
+
+    if re.search(r'android:usesCleartextTraffic\s*=\s*["\']true["\']', updated):
         return False
-    updated, count = re.subn(
-        r"(<application\b[^>]*)(>)",
-        r'\1\n        android:usesCleartextTraffic="true"\2',
-        content,
+
+    # Tauri v2 默认模板自带 `android:usesCleartextTraffic="${usesCleartextTraffic}"`，
+    # Release 构建下该占位符默认为 false，必须显式替换为 `"true"` 才允许局域网 HTTP 请求。
+    updated, replaced = re.subn(
+        r'android:usesCleartextTraffic\s*=\s*["\'][^"\']*["\']',
+        'android:usesCleartextTraffic="true"',
+        updated,
         count=1,
     )
-    if count == 0:
-        return False
+    if replaced == 0:
+        updated, count = re.subn(
+            r"(<application\b[^>]*)(>)",
+            r'\1\n        android:usesCleartextTraffic="true"\2',
+            updated,
+            count=1,
+        )
+        if count == 0:
+            return False
+
     manifest_path.write_text(updated, encoding="utf-8")
     return True
+
+
+def _read_tauri_version() -> str:
+    conf_path = FRONTEND_DIR / "src-tauri" / "tauri.conf.json"
+    try:
+        data = json.loads(conf_path.read_text(encoding="utf-8"))
+        return str(data.get("version") or "0.1.0")
+    except Exception:
+        return "0.1.0"
+
+
+def sign_and_verify_macos_app(
+    app_bundle: Path,
+    entitlements: Path | None = None,
+    identity: str = "-",
+) -> None:
+    """确保 macOS `.app` 与内嵌 PyInstaller Sidecar 具备一致签名并通过 `--strict` 校验。"""
+    if not app_bundle.is_dir():
+        raise FileNotFoundError(f"macOS app bundle not found: {app_bundle}")
+
+    sign_cmd = ["codesign", "--force", "--deep", "--sign", identity]
+    if identity != "-":
+        sign_cmd.extend(["--options", "runtime"])
+    if entitlements and entitlements.is_file():
+        sign_cmd.extend(["--entitlements", str(entitlements)])
+    sign_cmd.append(str(app_bundle))
+
+    subprocess.run(sign_cmd, check=True)
+    subprocess.run(["codesign", "--verify", "--deep", "--strict", str(app_bundle)], check=True)
+
+
+def create_macos_dmg(app_bundle: Path, dmg_path: Path, vol_name: str = "PixelFlow Studio") -> Path:
+    """通过 `hdiutil` 无 AppleScript 依赖地打包干净的拖拽安装 `.dmg`。"""
+    dmg_path.parent.mkdir(parents=True, exist_ok=True)
+    if dmg_path.exists():
+        dmg_path.unlink()
+
+    with tempfile.TemporaryDirectory(prefix="pf-dmg-") as tmp_dir:
+        stage = Path(tmp_dir)
+        staged_app = stage / app_bundle.name
+        subprocess.run(["ditto", str(app_bundle), str(staged_app)], check=True)
+        (stage / "Applications").symlink_to("/Applications")
+        subprocess.run(
+            [
+                "hdiutil",
+                "create",
+                "-volname",
+                vol_name,
+                "-srcfolder",
+                str(stage),
+                "-ov",
+                "-format",
+                "UDZO",
+                str(dmg_path),
+            ],
+            check=True,
+        )
+    return dmg_path
 
 
 def _detect_android_sdk() -> Path | None:
@@ -138,7 +211,20 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         subprocess.run(["pnpm", "build"], cwd=str(FRONTEND_DIR), check=True)
         subprocess.run([py_bin, str(ROOT / "scripts" / "build_sidecar.py"), "--bundle-frontend"], check=True)
-        subprocess.run([*exec_prefix, "tauri", "build"], cwd=str(FRONTEND_DIR), check=True)
+
+        if platform.system() == "Darwin":
+            subprocess.run([*exec_prefix, "tauri", "build", "--bundles", "app"], cwd=str(FRONTEND_DIR), check=True)
+            bundle_dir = FRONTEND_DIR / "src-tauri" / "target" / "release" / "bundle"
+            app_bundle = bundle_dir / "macos" / "PixelFlow Studio.app"
+            entitlements = FRONTEND_DIR / "src-tauri" / "Entitlements.plist"
+            identity = os.environ.get("APPLE_SIGNING_IDENTITY") or "-"
+            sign_and_verify_macos_app(app_bundle, entitlements=entitlements, identity=identity)
+            arch = "arm64" if platform.machine().lower() in {"arm64", "aarch64"} else "x64"
+            dmg_out = bundle_dir / "dmg" / f"PixelFlow-Studio-v{_read_tauri_version()}-macos-{arch}.dmg"
+            create_macos_dmg(app_bundle, dmg_out)
+            print(f"macOS package ready:\n  App: {app_bundle}\n  DMG: {dmg_out}")
+        else:
+            subprocess.run([*exec_prefix, "tauri", "build"], cwd=str(FRONTEND_DIR), check=True)
         return 0
 
     # android

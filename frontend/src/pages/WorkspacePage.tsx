@@ -14,7 +14,7 @@ import {
 } from "../components/Modals";
 import { Sidebar, type NavScope } from "../components/Sidebar";
 import { TopBar } from "../components/TopBar";
-import { api, connectEventsWs, getStoredServerUrl } from "../services/api";
+import { api, connectEventsWs, getStoredServerUrl, isTauriRuntime } from "../services/api";
 import type {
   AgentMode,
   AgentPublicConfig,
@@ -93,6 +93,7 @@ export const WorkspacePage: React.FC = () => {
 
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const hasConnectedOnceRef = useRef(false);
 
   const pushToast = useCallback((title: string, msg: string, type: ToastItem["type"] = "info") => {
     const id = Date.now() + Math.random();
@@ -159,21 +160,60 @@ export const WorkspacePage: React.FC = () => {
   }, [activeScope, activeMonth, engineFilter, searchQuery, pushToast]);
 
   useEffect(() => {
-    loadMetadata()
-      .then(() => setConnectionError(false))
-      .catch((err) => {
+    let cancelled = false;
+    let timerId: number | undefined;
+    let attempt = 0;
+    let notifiedWarmup = false;
+
+    const connectWithRetry = async () => {
+      try {
+        await loadMetadata();
+        if (cancelled) return;
+        hasConnectedOnceRef.current = true;
+        setConnectionError(false);
+        if (notifiedWarmup) {
+          setStatusLastAction("内置 AI 服务与图库已就绪");
+        }
+        await loadPhotos().catch(() => {});
+      } catch (err) {
+        if (cancelled) return;
+        const desktopLocalBoot = isTauriRuntime() && !getStoredServerUrl();
+        // 打包态 PyInstaller 单文件首次解压可能需 15~45s，自动静默轮询等待而非立刻报红
+        if (desktopLocalBoot && attempt < 30) {
+          attempt += 1;
+          if (attempt === 2 && !notifiedWarmup) {
+            notifiedWarmup = true;
+            setStatusLastAction("正在启动内置 AI 引擎与本地图库服务，请稍候...");
+            pushToast("正在启动内置服务", "首次解压 AI 模型约需 15~45 秒，就绪后会自动载入图库", "info");
+          }
+          timerId = window.setTimeout(() => {
+            void connectWithRetry();
+          }, 2000);
+          return;
+        }
         setConnectionError(true);
         pushToast("后端连接失败", `请确认 FastAPI 服务已启动或点击「📡 连接」配置桌面端地址 (${String(err)})`, "error");
         const isMobile = typeof navigator !== "undefined" && /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
         if (isMobile && !getStoredServerUrl()) {
           setModalServerOpen(true);
         }
-      });
-  }, [loadMetadata, pushToast, serverEpoch]);
+      }
+    };
+
+    void connectWithRetry();
+    return () => {
+      cancelled = true;
+      if (timerId !== undefined) window.clearTimeout(timerId);
+    };
+  }, [loadMetadata, loadPhotos, pushToast, serverEpoch]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      loadPhotos().catch((err) => pushToast("加载照片失败", String(err), "error"));
+      loadPhotos().catch((err) => {
+        if (hasConnectedOnceRef.current || !isTauriRuntime() || getStoredServerUrl()) {
+          pushToast("加载照片失败", String(err), "error");
+        }
+      });
     }, searchQuery ? 200 : 0);
     return () => window.clearTimeout(timer);
   }, [loadPhotos, searchQuery, pushToast, serverEpoch]);

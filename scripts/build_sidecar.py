@@ -137,6 +137,8 @@ def main(argv: list[str] | None = None) -> int:
     BINARIES_DIR.mkdir(parents=True, exist_ok=True)
     target = BINARIES_DIR / out_name
     shutil.copy2(built, target)
+    if platform.system() == "Darwin" and shutil.which("codesign"):
+        subprocess.run(["codesign", "--force", "--sign", "-", str(target)], check=True)
     print(f"Sidecar built: {target}")
     return 0
 

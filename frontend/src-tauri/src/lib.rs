@@ -1,8 +1,10 @@
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod desktop_runtime {
+    use std::fs::OpenOptions;
+    use std::io::Write;
     use std::sync::Mutex;
     use tauri::{App, AppHandle, Emitter, Manager, RunEvent};
-    use tauri_plugin_shell::process::CommandChild;
+    use tauri_plugin_shell::process::{CommandChild, CommandEvent};
     use tauri_plugin_shell::ShellExt;
 
     pub struct SidecarState(pub Mutex<Option<CommandChild>>);
@@ -17,7 +19,51 @@ mod desktop_runtime {
         // 仅在发布打包态自动拉起 Python Sidecar（默认绑定 0.0.0.0 以便同 Wi-Fi / 虚拟局域网手机端直连）；开发态由 scripts/dev.py 管理
         if !cfg!(debug_assertions) {
             if let Ok(cmd) = app.shell().sidecar("pixelflow-backend") {
-                if let Ok((_rx, child)) = cmd.args(["--host", "0.0.0.0"]).spawn() {
+                if let Ok((mut rx, child)) = cmd
+                    .env("PYTHONUNBUFFERED", "1")
+                    .args(["--host", "0.0.0.0"])
+                    .spawn()
+                {
+                    let log_path = std::env::temp_dir().join("pixelflow-sidecar.log");
+                    if let Ok(mut f) = OpenOptions::new()
+                        .create(true)
+                        .write(true)
+                        .truncate(true)
+                        .open(&log_path)
+                    {
+                        let _ = writeln!(f, "[tauri] spawned pixelflow-backend pid={}", child.pid());
+                    }
+
+                    // 必须持续消费 rx 事件通道，避免管道写端关闭或缓冲区满导致后端挂起/触发 SIGPIPE 退出
+                    tauri::async_runtime::spawn(async move {
+                        let mut log_file = OpenOptions::new().create(true).append(true).open(&log_path).ok();
+                        while let Some(event) = rx.recv().await {
+                            if let Some(ref mut file) = log_file {
+                                match event {
+                                    CommandEvent::Stdout(line) => {
+                                        let _ = file.write_all(&line);
+                                        let _ = writeln!(file);
+                                    }
+                                    CommandEvent::Stderr(line) => {
+                                        let _ = file.write_all(&line);
+                                        let _ = writeln!(file);
+                                    }
+                                    CommandEvent::Error(err) => {
+                                        let _ = writeln!(file, "[sidecar error] {err}");
+                                    }
+                                    CommandEvent::Terminated(payload) => {
+                                        let _ = writeln!(
+                                            file,
+                                            "[sidecar terminated] code={:?} signal={:?}",
+                                            payload.code, payload.signal
+                                        );
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    });
+
                     if let Some(state) = app.try_state::<SidecarState>() {
                         *state.0.lock().unwrap() = Some(child);
                     }

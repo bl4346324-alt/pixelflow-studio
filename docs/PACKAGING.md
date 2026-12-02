@@ -69,8 +69,9 @@ backend/.venv/bin/python scripts/package_app.py --target desktop
 ```
 等价于依次执行：
 1. `cd frontend && pnpm build`
-2. `backend/.venv/bin/python scripts/build_sidecar.py --bundle-frontend`（产物写入 `frontend/src-tauri/binaries/pixelflow-backend-aarch64-apple-darwin`）
-3. `cd frontend && pnpm exec tauri build`
+2. `backend/.venv/bin/python scripts/build_sidecar.py --bundle-frontend`（产物写入 `frontend/src-tauri/binaries/pixelflow-backend-aarch64-apple-darwin` 并完成单文件签名）
+3. `cd frontend && pnpm exec tauri build --bundles app`（读取 `tauri.macos.conf.json` 与 `Entitlements.plist`）
+4. 对生成的 `.app` 执行统一自签名校验（`codesign --verify --deep --strict`）并用 `hdiutil` 封装为拖拽 `.dmg`
 
 ---
 
