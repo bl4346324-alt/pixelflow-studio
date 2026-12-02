@@ -12,7 +12,13 @@ from typing import Any
 
 from fastapi import WebSocket
 
-from app.agent import EnvCheckReport, PhotoshopAgentExecutor, async_check_environment, check_environment
+from app.agent import (
+    EnvCheckReport,
+    PhotoshopAgentExecutor,
+    async_check_environment,
+    check_environment,
+    load_agent_settings,
+)
 from app.classifier import OfflineSceneClassifier
 from app.core import AppConfig, Database, WorkspacePaths, init_workspace, load_config
 from app.grading import BuiltinGradingEngine
@@ -154,12 +160,20 @@ class AppRuntime:
         if self.enable_watcher:
             self.watcher.start()
         # FR-300 启动异步探测，不阻塞服务就绪
-        self.last_env_report = await async_check_environment()
+        agent_cfg = load_agent_settings(self.paths.pixelflow_dir)
+        self.last_env_report = await async_check_environment(
+            custom_agent_path=agent_cfg.agent_desktop_path or None,
+            custom_photoshop_path=agent_cfg.photoshop_path or None,
+        )
 
     async def shutdown(self) -> None:
         if self._initialized:
             self.watcher.stop()
 
     def refresh_env_report(self) -> EnvCheckReport:
-        self.last_env_report = check_environment()
+        agent_cfg = load_agent_settings(self.paths.pixelflow_dir)
+        self.last_env_report = check_environment(
+            custom_agent_path=agent_cfg.agent_desktop_path or None,
+            custom_photoshop_path=agent_cfg.photoshop_path or None,
+        )
         return self.last_env_report

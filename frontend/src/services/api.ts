@@ -1,4 +1,7 @@
 import type {
+  AgentConfigUpdatePayload,
+  AgentMode,
+  AgentPublicConfig,
   AppConfig,
   ApplyGradingResponse,
   BatchExportResponse,
@@ -82,6 +85,26 @@ export const api = {
     return requestJson("/api/system/open-settings", {
       method: "POST",
       body: JSON.stringify({ uri }),
+    });
+  },
+
+  getAgentConfig(): Promise<AgentPublicConfig> {
+    return requestJson("/api/system/agent-config");
+  },
+
+  updateAgentConfig(payload: AgentConfigUpdatePayload): Promise<{
+    config: AgentPublicConfig;
+    env_report: EnvCheckReport;
+  }> {
+    return requestJson("/api/system/agent-config", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  testAgentVlm(): Promise<{ ok: boolean; provider: string; model: string; detail: string }> {
+    return requestJson("/api/system/agent-config/test-vlm", {
+      method: "POST",
     });
   },
 
@@ -258,6 +281,8 @@ export const api = {
     payload: {
       preset_id?: string;
       engine?: EngineType;
+      agent_mode?: AgentMode;
+      instruction?: string;
       custom_params?: GradingParams;
       recompute_ai_params?: boolean;
       timeout_seconds?: number;

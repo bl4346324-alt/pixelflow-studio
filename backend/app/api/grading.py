@@ -26,6 +26,8 @@ router = APIRouter(prefix="/api/grading", tags=["grading"])
 class ApplyGradingRequest(BaseModel):
     preset_id: str | None = None
     engine: Literal["builtin", "agent_ps"] = "builtin"
+    agent_mode: Literal["jsx_hybrid", "desktop_gui_agent"] = "jsx_hybrid"
+    instruction: str | None = None
     custom_params: GradingParams | None = None
     recompute_ai_params: bool = True
     timeout_seconds: float | None = Field(default=None, ge=1.0, le=300.0)
@@ -134,6 +136,8 @@ def apply_grading_to_photo(
     psd_rel: str | None = None
     jsx_rel: str | None = None
     final_render_abs = builtin_render_abs
+    agent_steps: list[dict[str, Any]] = []
+    simulated = False
 
     if body.engine == "agent_ps":
         timeout_sec = body.timeout_seconds or float(runtime.config.ps_timeout_seconds)
@@ -145,12 +149,16 @@ def apply_grading_to_photo(
             timeout_seconds=timeout_sec,
             output_render_path=ps_render_abs,
             fallback_render_path=builtin_render_abs,
+            agent_mode=body.agent_mode,
+            instruction=body.instruction,
         )
         engine_used = res.engine_used
         fallback_triggered = res.fallback_triggered
         fallback_reason = res.fallback_reason
         grading_dict = res.grading_json
         final_render_abs = res.render_path
+        agent_steps = res.agent_steps
+        simulated = res.simulated
         if res.psd_path is not None:
             psd_rel = runtime.paths.to_rel(res.psd_path)
         if res.jsx_path is not None and not res.fallback_triggered:
@@ -181,6 +189,8 @@ def apply_grading_to_photo(
             "engine_used": engine_used,
             "fallback_triggered": fallback_triggered,
             "fallback_reason": fallback_reason,
+            "agent_mode": body.agent_mode,
+            "simulated": simulated,
         },
     )
     return {
@@ -188,6 +198,9 @@ def apply_grading_to_photo(
         "engine_used": engine_used,
         "fallback_triggered": fallback_triggered,
         "fallback_reason": fallback_reason,
+        "agent_mode": body.agent_mode,
+        "simulated": simulated,
+        "agent_steps": agent_steps,
     }
 
 

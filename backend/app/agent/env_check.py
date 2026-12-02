@@ -55,14 +55,24 @@ class EnvCheckReport(BaseModel):
     checked_at: str
 
 
-def _detect_agent_desktop() -> AgentDesktopInfo:
+def _detect_agent_desktop(custom_path: str | None = None) -> AgentDesktopInfo:
     candidates: list[str] = []
+    if custom_path and custom_path.strip():
+        custom_candidate = Path(custom_path.strip()).expanduser()
+        if custom_candidate.is_file():
+            candidates.append(str(custom_candidate.resolve()))
+        else:
+            found = shutil.which(custom_path.strip())
+            if found:
+                candidates.append(found)
+
     which_bin = shutil.which("agent-desktop")
     if which_bin:
         candidates.append(which_bin)
 
     for extra in (
         Path.home() / ".local" / "bin" / "agent-desktop",
+        Path.home() / "AppData" / "Roaming" / "npm" / "agent-desktop.cmd",
         Path("/opt/homebrew/bin/agent-desktop"),
         Path("/usr/local/bin/agent-desktop"),
     ):
@@ -111,34 +121,40 @@ def _read_macos_app_version(app_path: Path) -> str | None:
         return None
 
 
-def _detect_hosts_macos() -> list[HostAppInfo]:
+def _detect_hosts_macos(custom_ps_path: str | None = None) -> list[HostAppInfo]:
     hosts: list[HostAppInfo] = []
     search_roots = [Path("/Applications"), Path.home() / "Applications"]
 
     photoshop_found: Path | None = None
     darktable_found: Path | None = None
 
-    for root in search_roots:
-        if not root.is_dir():
-            continue
-        try:
-            with os.scandir(root) as it:
-                for entry in it:
-                    name_lower = entry.name.lower()
-                    if entry.is_dir() and "adobe photoshop" in name_lower:
-                        # 可能是文件夹 `/Applications/Adobe Photoshop 2025/Adobe Photoshop 2025.app` 或直接 `.app`
-                        p = Path(entry.path)
-                        if p.suffix.lower() == ".app":
-                            photoshop_found = p
-                        else:
-                            for child in p.iterdir():
-                                if child.suffix.lower() == ".app" and "photoshop" in child.name.lower():
-                                    photoshop_found = child
-                                    break
-                    elif entry.is_dir() and name_lower == "darktable.app":
-                        darktable_found = Path(entry.path)
-        except OSError:
-            continue
+    if custom_ps_path and custom_ps_path.strip():
+        custom_p = Path(custom_ps_path.strip()).expanduser()
+        if custom_p.exists():
+            photoshop_found = custom_p
+
+    if photoshop_found is None:
+        for root in search_roots:
+            if not root.is_dir():
+                continue
+            try:
+                with os.scandir(root) as it:
+                    for entry in it:
+                        name_lower = entry.name.lower()
+                        if entry.is_dir() and "adobe photoshop" in name_lower:
+                            # 可能是文件夹 `/Applications/Adobe Photoshop 2025/Adobe Photoshop 2025.app` 或直接 `.app`
+                            p = Path(entry.path)
+                            if p.suffix.lower() == ".app":
+                                photoshop_found = p
+                            else:
+                                for child in p.iterdir():
+                                    if child.suffix.lower() == ".app" and "photoshop" in child.name.lower():
+                                        photoshop_found = child
+                                        break
+                        elif entry.is_dir() and name_lower == "darktable.app":
+                            darktable_found = Path(entry.path)
+            except OSError:
+                continue
 
     # 若常见目录未命中，用极短超时 mdfind 兜底探测（确保总体仍 < 300ms）
     if photoshop_found is None:
@@ -187,28 +203,34 @@ def _detect_hosts_macos() -> list[HostAppInfo]:
     return hosts
 
 
-def _detect_hosts_windows() -> list[HostAppInfo]:
+def _detect_hosts_windows(custom_ps_path: str | None = None) -> list[HostAppInfo]:
     hosts: list[HostAppInfo] = []
     ps_path: Path | None = None
     dt_path: Path | None = None
 
-    try:
-        import winreg  # type: ignore[import-not-found]
+    if custom_ps_path and custom_ps_path.strip():
+        custom_p = Path(custom_ps_path.strip()).expanduser()
+        if custom_p.is_file():
+            ps_path = custom_p
 
-        for reg_path in (
-            r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\Photoshop.exe",
-            r"SOFTWARE\Adobe\Photoshop",
-        ):
-            try:
-                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, reg_path) as key:
-                    val, _ = winreg.QueryValueEx(key, "")
-                    if val and Path(val).exists():
-                        ps_path = Path(val)
-                        break
-            except OSError:
-                continue
-    except ImportError:
-        pass
+    if ps_path is None:
+        try:
+            import winreg  # type: ignore[import-not-found]
+
+            for reg_path in (
+                r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\Photoshop.exe",
+                r"SOFTWARE\Adobe\Photoshop",
+            ):
+                try:
+                    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, reg_path) as key:
+                        val, _ = winreg.QueryValueEx(key, "")
+                        if val and Path(val).exists():
+                            ps_path = Path(val)
+                            break
+                except OSError:
+                    continue
+        except ImportError:
+            pass
 
     if ps_path is None:
         adobe_dir = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Adobe"
@@ -294,22 +316,28 @@ def _detect_macos_permissions(photoshop_installed: bool) -> list[PermissionCheck
     ]
 
 
-def check_environment() -> EnvCheckReport:
+def check_environment(
+    *,
+    custom_agent_path: str | None = None,
+    custom_photoshop_path: str | None = None,
+) -> EnvCheckReport:
     """同步执行 FR-300 本地依赖与权限自检，常规耗时 < 80ms。"""
     t0 = time.perf_counter()
     sys_name = platform.system()
 
-    agent_info = _detect_agent_desktop()
+    agent_info = _detect_agent_desktop(custom_agent_path)
     if sys_name == "Darwin":
-        hosts = _detect_hosts_macos()
+        hosts = _detect_hosts_macos(custom_photoshop_path)
     elif sys_name == "Windows":
-        hosts = _detect_hosts_windows()
+        hosts = _detect_hosts_windows(custom_photoshop_path)
     else:
+        ps_custom = Path(custom_photoshop_path).expanduser() if custom_photoshop_path else None
         hosts = [
             HostAppInfo(
                 name="Adobe Photoshop",
                 kind="photoshop",
-                installed=False,
+                installed=bool(ps_custom and ps_custom.exists()),
+                path=str(ps_custom) if (ps_custom and ps_custom.exists()) else None,
             ),
             HostAppInfo(
                 name="Darktable",
@@ -374,6 +402,14 @@ def check_environment() -> EnvCheckReport:
     )
 
 
-async def async_check_environment() -> EnvCheckReport:
+async def async_check_environment(
+    *,
+    custom_agent_path: str | None = None,
+    custom_photoshop_path: str | None = None,
+) -> EnvCheckReport:
     """异步包装器，避免阻塞 FastAPI 事件循环。"""
-    return await asyncio.to_thread(check_environment)
+    return await asyncio.to_thread(
+        check_environment,
+        custom_agent_path=custom_agent_path,
+        custom_photoshop_path=custom_photoshop_path,
+    )

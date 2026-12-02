@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
 import { getPresetPreviewUrl } from "../services/api";
 import type {
+  AgentPublicConfig,
+  AgentStepTrace,
   CategoryRule,
   EngineType,
   EnvCheckReport,
@@ -18,6 +20,8 @@ interface InspectorPanelProps {
   pendingFolderName: string;
   presets: PresetCard[];
   envReport: EnvCheckReport | null;
+  agentConfig: AgentPublicConfig | null;
+  agentSteps: AgentStepTrace[];
   psRunning: boolean;
   isGrading: boolean;
   renderElapsedMs: number | null;
@@ -29,6 +33,7 @@ interface InspectorPanelProps {
   onApplyPreset: (presetId: string, engine: EngineType, recomputeAi: boolean) => void;
   onApplyCustomParams: (params: GradingParams, engine: EngineType) => void;
   onRunPsAgent: () => void;
+  onRunDesktopGuiAgent: (instruction: string) => void;
   onOpenPsd: (photoId: string) => void;
   onBatchApplyPreset: (presetId: string) => void;
   onOverrideScreenshot: () => void;
@@ -65,6 +70,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   pendingFolderName,
   presets,
   envReport,
+  agentConfig,
+  agentSteps,
   psRunning,
   isGrading,
   renderElapsedMs,
@@ -76,6 +83,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onApplyPreset,
   onApplyCustomParams,
   onRunPsAgent,
+  onRunDesktopGuiAgent,
   onOpenPsd,
   onBatchApplyPreset,
   onOverrideScreenshot,
@@ -85,6 +93,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const [aiAdaptEnabled, setAiAdaptEnabled] = useState(true);
   const [editingExif, setEditingExif] = useState(false);
   const [savingExif, setSavingExif] = useState(false);
+  const [agentInstruction, setAgentInstruction] = useState("");
   const [metaDraft, setMetaDraft] = useState({
     make: "",
     model: "",
@@ -528,8 +537,59 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
         <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
           <button className="btn btn-ps" style={{ width: "100%" }} onClick={onRunPsAgent} disabled={psRunning}>
-            <span>{envReady ? "🪄 调用 Agent 在 PS 中创建非破坏图层" : "🪄 试运行引擎 B（自动触发 FR-303 降级引擎 A）"}</span>
+            <span>{envReady ? "🪄 调用 PS 创建非破坏图层 (.jsx 主通道)" : "🪄 试运行引擎 B（自动触发 FR-303 降级引擎 A）"}</span>
           </button>
+
+          <div className="agent-gui-box">
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "11px" }}>
+              <span style={{ fontWeight: 600, color: "#bae6fd" }}>🤖 AI + agent-desktop 视觉接管</span>
+              <button
+                className="btn btn-sm"
+                style={{ height: "20px", fontSize: "10px", padding: "0 6px" }}
+                onClick={onOpenEnvCheck}
+                title="配置 Gemini / Ollama 模型与 agent-desktop 路径"
+              >
+                {agentConfig?.provider === "mock_demo"
+                  ? "演练模式"
+                  : agentConfig?.model || "配置模型"} ⚙️
+              </button>
+            </div>
+            <input
+              className="form-input"
+              style={{ height: "27px", fontSize: "11px" }}
+              value={agentInstruction}
+              onChange={(e) => setAgentInstruction(e.target.value)}
+              placeholder="可选指令：如「进 Camera Raw 去雾并柔和提亮阴影」"
+            />
+            <button
+              className="btn btn-sm"
+              style={{ width: "100%", borderColor: "rgba(56, 189, 248, 0.45)", color: "#7dd3fc" }}
+              disabled={psRunning}
+              onClick={() => onRunDesktopGuiAgent(agentInstruction)}
+            >
+              {psRunning ? "⏳ AI 正在观察屏幕并操作 PS..." : "🧭 启动 AI 全接管操作 PS (snapshot / click / press)"}
+            </button>
+
+            {agentSteps.length > 0 && (
+              <div className="agent-trace-list">
+                {agentSteps.map((st, idx) => (
+                  <div key={`${st.step}-${idx}`} className={`agent-trace-item ${st.ok ? "" : "err"}`}>
+                    <div style={{ display: "flex", justifyContent: "space-between", color: st.ok ? "#7dd3fc" : "#fca5a5", fontWeight: 600 }}>
+                      <span>
+                        #{st.step} [{st.action}] {st.simulated ? "· 演练" : ""}
+                      </span>
+                      <span>{st.ok ? "✓" : "✕"}</span>
+                    </div>
+                    {st.thought && <div style={{ color: "#e2e8f0" }}>{st.thought}</div>}
+                    <div style={{ color: "var(--text-muted)", fontFamily: "var(--font-mono)", fontSize: "10px" }}>
+                      {st.target}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
           {activePsdPath && (
             <button
               className="btn"

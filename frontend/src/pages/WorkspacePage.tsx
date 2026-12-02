@@ -14,6 +14,9 @@ import { Sidebar, type NavScope } from "../components/Sidebar";
 import { TopBar } from "../components/TopBar";
 import { api, connectEventsWs } from "../services/api";
 import type {
+  AgentMode,
+  AgentPublicConfig,
+  AgentStepTrace,
   AppConfig,
   EngineType,
   EnvCheckReport,
@@ -38,6 +41,8 @@ export const WorkspacePage: React.FC = () => {
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [presets, setPresets] = useState<PresetCard[]>([]);
   const [envReport, setEnvReport] = useState<EnvCheckReport | null>(null);
+  const [agentConfig, setAgentConfig] = useState<AgentPublicConfig | null>(null);
+  const [agentSteps, setAgentSteps] = useState<AgentStepTrace[]>([]);
   const [photos, setPhotos] = useState<PhotoRecord[]>([]);
 
   const [activeScope, setActiveScope] = useState<NavScope>("all_main");
@@ -80,18 +85,20 @@ export const WorkspacePage: React.FC = () => {
   }, []);
 
   const loadMetadata = useCallback(async () => {
-    const [h, s, c, p, e] = await Promise.all([
+    const [h, s, c, p, e, ac] = await Promise.all([
       api.getHealth(),
       api.getSidebarStats(),
       api.getConfig(),
       api.getPresets(),
       api.getEnvCheck(),
+      api.getAgentConfig(),
     ]);
     setHealth(h);
     setStats(s);
     setConfig(c);
     setPresets(p.presets);
     setEnvReport(e);
+    setAgentConfig(ac);
   }, []);
 
   const loadPhotos = useCallback(async () => {
@@ -175,9 +182,19 @@ export const WorkspacePage: React.FC = () => {
         loadPhotos().catch(() => {});
       } else if (evt.type === "agent.ps.locked") {
         setPsRunning(true);
+      } else if (evt.type === "agent.ps.step") {
+        const step = evt.payload as unknown as AgentStepTrace;
+        if (step && typeof step.step === "number") {
+          setAgentSteps((prev) => [...prev, step]);
+        }
       } else if (evt.type === "agent.ps.completed") {
         setPsRunning(false);
-        pushToast("引擎 B 执行成功", "已生成 .psd 工程文件与成片预览。", "success");
+        const isSim = Boolean(evt.payload?.simulated);
+        pushToast(
+          isSim ? "AI 接管演练完成" : "引擎 B 执行成功",
+          isSim ? "已完成 VLM + agent-desktop 模拟交互步骤演示（成品由引擎 A 同步预览）。" : "已生成 .psd 工程文件与成片预览。",
+          "success"
+        );
       } else if (evt.type === "agent.ps.fallback") {
         setPsRunning(false);
         pushToast("FR-303 自动降级至引擎 A", String(evt.payload.message || "已由内置引擎 A 完成渲染"), "warn");
@@ -348,24 +365,42 @@ export const WorkspacePage: React.FC = () => {
     }
   };
 
-  const handleApplyPreset = async (presetId: string, engine: EngineType, recomputeAi: boolean) => {
+  const handleApplyPreset = async (
+    presetId: string,
+    engine: EngineType,
+    recomputeAi: boolean,
+    agentMode: AgentMode = "jsx_hybrid",
+    instruction?: string
+  ) => {
     if (!selectedPhoto) return;
     setIsGrading(true);
-    if (engine === "agent_ps") setPsRunning(true);
+    if (engine === "agent_ps") {
+      setPsRunning(true);
+      setAgentSteps([]);
+    }
     const t0 = performance.now();
     try {
       const res = await api.applyGrading(selectedPhoto.id, {
         preset_id: presetId,
         engine,
+        agent_mode: agentMode,
+        instruction,
         recompute_ai_params: recomputeAi,
       });
       setRenderElapsedMs(performance.now() - t0);
       setPhotos((prev) => prev.map((p) => (p.id === res.photo.id ? res.photo : p)));
       setSelectedCardKey(`${res.photo.id}:${res.engine_used}`);
+      if (res.agent_steps && res.agent_steps.length > 0) {
+        setAgentSteps(res.agent_steps);
+      }
       if (res.fallback_triggered) {
         pushToast("FR-303 自动降级至引擎 A", `原因：${res.fallback_reason}`, "warn");
       } else {
-        setStatusLastAction(`已应用预设 ${res.photo.active_preset} (${res.engine_used})`);
+        setStatusLastAction(
+          res.simulated
+            ? `已完成 AI + agent-desktop 演练 (${res.photo.active_preset})`
+            : `已应用预设 ${res.photo.active_preset} (${res.engine_used})`
+        );
       }
     } catch (err) {
       pushToast("调色失败", String(err), "error");
@@ -576,6 +611,8 @@ export const WorkspacePage: React.FC = () => {
           pendingFolderName={config?.pending_folder || "待确认"}
           presets={presets}
           envReport={envReport}
+          agentConfig={agentConfig}
+          agentSteps={selectedPhoto ? agentSteps.filter((st) => st.photo_id === selectedPhoto.id) : []}
           psRunning={psRunning}
           isGrading={isGrading}
           renderElapsedMs={renderElapsedMs}
@@ -606,7 +643,17 @@ export const WorkspacePage: React.FC = () => {
           onApplyCustomParams={handleApplyCustomParams}
           onRunPsAgent={() =>
             selectedPhoto &&
-            handleApplyPreset(selectedCard?.presetId ?? selectedPhoto.active_preset, "agent_ps", true)
+            handleApplyPreset(selectedCard?.presetId ?? selectedPhoto.active_preset, "agent_ps", true, "jsx_hybrid")
+          }
+          onRunDesktopGuiAgent={(instruction) =>
+            selectedPhoto &&
+            handleApplyPreset(
+              selectedCard?.presetId ?? selectedPhoto.active_preset,
+              "agent_ps",
+              true,
+              "desktop_gui_agent",
+              instruction
+            )
           }
           onOpenPsd={(id) =>
             api
@@ -691,6 +738,7 @@ export const WorkspacePage: React.FC = () => {
       <EnvCheckModal
         open={modalEnvOpen}
         report={envReport}
+        agentConfig={agentConfig}
         onClose={() => setModalEnvOpen(false)}
         onRefresh={async () => {
           const fresh = await api.refreshEnvCheck();
@@ -700,6 +748,13 @@ export const WorkspacePage: React.FC = () => {
         onOpenSettingsUri={(uri) =>
           api.openSystemSettings(uri).catch((e) => pushToast("无法打开设置", String(e), "error"))
         }
+        onSaveAgentConfig={async (payload) => {
+          const res = await api.updateAgentConfig(payload);
+          setAgentConfig(res.config);
+          setEnvReport(res.env_report);
+          pushToast("Agent 配置已保存", `提供方: ${res.config.provider} · 模型: ${res.config.model}`, "success");
+        }}
+        onTestAgentVlm={() => api.testAgentVlm()}
       />
 
       <CategoryConfigModal

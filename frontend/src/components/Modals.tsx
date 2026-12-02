@@ -1,6 +1,9 @@
 import React, { useEffect, useState } from "react";
 import { api } from "../services/api";
 import type {
+  AgentConfigUpdatePayload,
+  AgentProvider,
+  AgentPublicConfig,
   AppConfig,
   CategoryRule,
   EngineType,
@@ -12,29 +15,80 @@ import type {
 } from "../types/pixelflow";
 
 /* --------------------------------------------------------------------------
- * Modal 1: FR-300 Environment Check
+ * Modal 1: FR-300 Environment Check & AI Agent Config
  * -------------------------------------------------------------------------- */
 export const EnvCheckModal: React.FC<{
   open: boolean;
   report: EnvCheckReport | null;
+  agentConfig: AgentPublicConfig | null;
   onClose: () => void;
   onRefresh: () => void;
   onOpenSettingsUri: (uri: string) => void;
-}> = ({ open, report, onClose, onRefresh, onOpenSettingsUri }) => {
+  onSaveAgentConfig: (payload: AgentConfigUpdatePayload) => Promise<void>;
+  onTestAgentVlm: () => Promise<{ ok: boolean; provider: string; model: string; detail: string }>;
+}> = ({
+  open,
+  report,
+  agentConfig,
+  onClose,
+  onRefresh,
+  onOpenSettingsUri,
+  onSaveAgentConfig,
+  onTestAgentVlm,
+}) => {
+  const [provider, setProvider] = useState<AgentProvider>("gemini");
+  const [model, setModel] = useState("gemini-2.5-flash");
+  const [baseUrl, setBaseUrl] = useState("https://generativelanguage.googleapis.com/v1beta");
+  const [apiKeyInput, setApiKeyInput] = useState("");
+  const [agentPath, setAgentPath] = useState("");
+  const [psPath, setPsPath] = useState("");
+  const [useScreenshots, setUseScreenshots] = useState(true);
+  const [headedMode, setHeadedMode] = useState(true);
+  const [maxSteps, setMaxSteps] = useState(16);
+  const [saving, setSaving] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<{ ok: boolean; detail: string } | null>(null);
+
+  useEffect(() => {
+    if (!open || !agentConfig) return;
+    setProvider(agentConfig.provider);
+    setModel(agentConfig.model);
+    setBaseUrl(agentConfig.base_url);
+    setApiKeyInput("");
+    setAgentPath(agentConfig.agent_desktop_path);
+    setPsPath(agentConfig.photoshop_path);
+    setUseScreenshots(agentConfig.use_screenshots);
+    setHeadedMode(agentConfig.headed_mode);
+    setMaxSteps(agentConfig.max_steps);
+    setTestResult(null);
+  }, [open, agentConfig]);
+
   if (!open) return null;
+
+  const activeGuidance = agentConfig?.hardware_guidance?.find((g) => g.id === provider);
+
+  const handleProviderChange = (next: AgentProvider) => {
+    setProvider(next);
+    const defaults = agentConfig?.provider_defaults?.[next];
+    if (defaults) {
+      setModel(defaults.model);
+      setBaseUrl(defaults.base_url);
+    }
+    setTestResult(null);
+  };
 
   return (
     <div className="modal-backdrop open" onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal">
+      <div className="modal wide">
         <div className="modal-header">
           <div className="modal-title">
-            <span>🛡️ 本地执行环境与依赖自检 (FR-300)</span>
+            <span>🛡️ FR-300 环境自检与 AI + agent-desktop 接管配置</span>
             {report && <span className="mini-badge">耗时 {report.elapsed_ms}ms (&lt; 300ms)</span>}
           </div>
           <button className="modal-close" onClick={onClose}>×</button>
         </div>
 
-        <div className="modal-body">
+        <div className="modal-body" style={{ maxHeight: "72vh", overflowY: "auto" }}>
           {!report ? (
             <div>正在探测本地环境...</div>
           ) : (
@@ -45,7 +99,7 @@ export const EnvCheckModal: React.FC<{
                   <div style={{ fontSize: "11.5px", color: "var(--text-secondary)" }}>
                     {report.agent_desktop.installed
                       ? `已检测到 ${report.agent_desktop.version || ""} (${report.agent_desktop.path || report.agent_desktop.channel})`
-                      : "未在环境变量或默认路径检测到可执行文件，切换至引擎 B 时将自动保护降级"}
+                      : "未检测到可执行文件，可在下方手动指定路径，或使用「无 Key 演练模式」演示轨迹"}
                   </div>
                 </div>
                 <span className={`status-pill ${report.agent_desktop.installed ? "ready" : "error"}`} style={{ height: "24px" }}>
@@ -55,7 +109,7 @@ export const EnvCheckModal: React.FC<{
 
               <div className="check-card">
                 <div>
-                  <div style={{ fontWeight: 600 }}>2. 宿主修图软件探测 (Applications / mdfind)</div>
+                  <div style={{ fontWeight: 600 }}>2. 宿主修图软件探测 (Photoshop / Darktable)</div>
                   <div style={{ fontSize: "11.5px", color: "var(--text-secondary)" }}>
                     {report.host_apps.map((h) => (
                       <div key={h.name}>
@@ -108,15 +162,222 @@ export const EnvCheckModal: React.FC<{
               </div>
             </>
           )}
+
+          {/* VLM & Custom Binary Configuration */}
+          <div
+            style={{
+              background: "var(--bg-elevated)",
+              border: "1px solid var(--border-strong)",
+              borderRadius: "10px",
+              padding: "12px",
+              display: "flex",
+              flexDirection: "column",
+              gap: "10px",
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <span style={{ fontWeight: 600, fontSize: "12.5px" }}>
+                4. VLM 大模型大脑与自定义路径（存本地 `.pixelflow/agent_config.json`，不提交 Git）
+              </span>
+              {agentConfig?.has_api_key && (
+                <span className="mini-badge">
+                  Key: {agentConfig.api_key_masked} ({agentConfig.key_source})
+                </span>
+              )}
+            </div>
+
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
+              <div>
+                <div style={{ fontSize: "11px", color: "var(--text-muted)", marginBottom: "4px" }}>AI 模型大脑提供方</div>
+                <select
+                  className="form-select"
+                  value={provider}
+                  onChange={(e) => handleProviderChange(e.target.value as AgentProvider)}
+                >
+                  <option value="gemini">Google Gemini 原生 API（推荐 · 零本地显存）</option>
+                  <option value="ollama">本地 Ollama（16GB + RTX 3050 Ti 4GB 推荐 qwen3-vl:2b）</option>
+                  <option value="openai_compat">OpenAI 兼容接口（千问 VL / OpenAI / OneAPI）</option>
+                  <option value="mock_demo">无 Key 演练模式（完整模拟 Agent 步进轨迹）</option>
+                </select>
+              </div>
+              <div>
+                <div style={{ fontSize: "11px", color: "var(--text-muted)", marginBottom: "4px" }}>模型名称 (Model)</div>
+                <input
+                  className="form-input"
+                  value={model}
+                  onChange={(e) => setModel(e.target.value)}
+                  disabled={provider === "mock_demo"}
+                  placeholder="gemini-2.5-flash / qwen3-vl:2b"
+                />
+              </div>
+            </div>
+
+            {activeGuidance && (
+              <div
+                style={{
+                  fontSize: "11px",
+                  color: "#cbd5e1",
+                  background: "rgba(59, 130, 246, 0.08)",
+                  border: "1px solid rgba(59, 130, 246, 0.24)",
+                  borderRadius: "7px",
+                  padding: "7px 9px",
+                }}
+              >
+                <strong>💡 硬件与选型建议：</strong>
+                {activeGuidance.note}
+              </div>
+            )}
+
+            {provider !== "mock_demo" && (
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
+                <div>
+                  <div style={{ fontSize: "11px", color: "var(--text-muted)", marginBottom: "4px" }}>接口 Base URL</div>
+                  <input
+                    className="form-input"
+                    value={baseUrl}
+                    onChange={(e) => setBaseUrl(e.target.value)}
+                    placeholder="https://generativelanguage.googleapis.com/v1beta"
+                  />
+                </div>
+                <div>
+                  <div style={{ fontSize: "11px", color: "var(--text-muted)", marginBottom: "4px" }}>
+                    API Key {agentConfig?.has_api_key ? "（留空保持已保存的 Key）" : "（Ollama 可留空）"}
+                  </div>
+                  <input
+                    type="password"
+                    className="form-input"
+                    value={apiKeyInput}
+                    onChange={(e) => setApiKeyInput(e.target.value)}
+                    placeholder={agentConfig?.has_api_key ? `已配置 ${agentConfig.api_key_masked}` : "粘贴 Gemini 或 OpenAI Key"}
+                  />
+                </div>
+              </div>
+            )}
+
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 110px", gap: "10px" }}>
+              <div>
+                <div style={{ fontSize: "11px", color: "var(--text-muted)", marginBottom: "4px" }}>自定义 agent-desktop 路径</div>
+                <input
+                  className="form-input"
+                  value={agentPath}
+                  onChange={(e) => setAgentPath(e.target.value)}
+                  placeholder="留空自动从 PATH / npm 探测"
+                />
+              </div>
+              <div>
+                <div style={{ fontSize: "11px", color: "var(--text-muted)", marginBottom: "4px" }}>自定义 Photoshop 路径</div>
+                <input
+                  className="form-input"
+                  value={psPath}
+                  onChange={(e) => setPsPath(e.target.value)}
+                  placeholder="留空自动从系统目录/注册表探测"
+                />
+              </div>
+              <div>
+                <div style={{ fontSize: "11px", color: "var(--text-muted)", marginBottom: "4px" }}>最大交互步数</div>
+                <input
+                  type="number"
+                  min={3}
+                  max={50}
+                  className="form-input"
+                  value={maxSteps}
+                  onChange={(e) => setMaxSteps(Math.max(3, Math.min(50, Number(e.target.value) || 16)))}
+                />
+              </div>
+            </div>
+
+            <div style={{ display: "flex", gap: "18px", flexWrap: "wrap", fontSize: "11.5px" }}>
+              <label style={{ display: "flex", alignItems: "center", gap: "6px", cursor: "pointer" }}>
+                <input type="checkbox" checked={useScreenshots} onChange={(e) => setUseScreenshots(e.target.checked)} />
+                附带屏幕截图给多模态 VLM 定位界面
+              </label>
+              <label style={{ display: "flex", alignItems: "center", gap: "6px", cursor: "pointer" }}>
+                <input type="checkbox" checked={headedMode} onChange={(e) => setHeadedMode(e.target.checked)} />
+                使用可视前台点击 (`--headed`，推荐 Photoshop)
+              </label>
+            </div>
+
+            {testResult && (
+              <div
+                style={{
+                  fontSize: "11.5px",
+                  padding: "6px 9px",
+                  borderRadius: "6px",
+                  background: testResult.ok ? "rgba(16, 185, 129, 0.14)" : "rgba(239, 68, 68, 0.14)",
+                  border: `1px solid ${testResult.ok ? "rgba(16, 185, 129, 0.4)" : "rgba(239, 68, 68, 0.4)"}`,
+                  color: testResult.ok ? "#6ee7b7" : "#fca5a5",
+                }}
+              >
+                {testResult.ok ? "✓ " : "✕ "}
+                {testResult.detail}
+              </div>
+            )}
+          </div>
         </div>
 
         <div className="modal-footer">
           <div style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>
-            如缺少组件，仍可使用内置极速渲染引擎 A 正常修图与导出。
+            主通道优先走 `.jsx`；触发全接管或弹窗阻塞时调用 VLM + `agent-desktop`。
           </div>
           <div style={{ display: "flex", gap: "8px" }}>
-            <button className="btn" onClick={onRefresh}>🔄 重新探测</button>
-            <button className="btn btn-primary" onClick={onClose}>完成</button>
+            <button
+              className="btn"
+              disabled={saving || testing}
+              onClick={async () => {
+                setSaving(true);
+                try {
+                  await onSaveAgentConfig({
+                    provider,
+                    model,
+                    base_url: baseUrl,
+                    api_key: apiKeyInput.trim() || undefined,
+                    agent_desktop_path: agentPath,
+                    photoshop_path: psPath,
+                    use_screenshots: useScreenshots,
+                    headed_mode: headedMode,
+                    max_steps: maxSteps,
+                  });
+                  setApiKeyInput("");
+                  setTesting(true);
+                  const res = await onTestAgentVlm();
+                  setTestResult(res);
+                } finally {
+                  setSaving(false);
+                  setTesting(false);
+                }
+              }}
+            >
+              {testing ? "⏳ 检测模型..." : "🧪 保存并测试模型"}
+            </button>
+            <button className="btn" onClick={onRefresh} disabled={saving}>
+              🔄 重新探测组件
+            </button>
+            <button
+              className="btn btn-primary"
+              disabled={saving}
+              onClick={async () => {
+                setSaving(true);
+                try {
+                  await onSaveAgentConfig({
+                    provider,
+                    model,
+                    base_url: baseUrl,
+                    api_key: apiKeyInput.trim() || undefined,
+                    agent_desktop_path: agentPath,
+                    photoshop_path: psPath,
+                    use_screenshots: useScreenshots,
+                    headed_mode: headedMode,
+                    max_steps: maxSteps,
+                  });
+                  setApiKeyInput("");
+                  onClose();
+                } finally {
+                  setSaving(false);
+                }
+              }}
+            >
+              {saving ? "保存中..." : "💾 保存配置"}
+            </button>
           </div>
         </div>
       </div>

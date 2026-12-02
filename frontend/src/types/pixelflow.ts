@@ -258,11 +258,62 @@ export interface SearchResponse {
   hits: SearchHit[];
 }
 
+export type AgentProvider = "gemini" | "openai_compat" | "ollama" | "mock_demo";
+export type AgentMode = "jsx_hybrid" | "desktop_gui_agent";
+
+export interface AgentStepTrace {
+  photo_id: string;
+  step: number;
+  max_steps: number;
+  action: string;
+  thought: string;
+  target: string;
+  ok: boolean;
+  output: string;
+  snapshot_count?: number;
+  has_screenshot?: boolean;
+  simulated?: boolean;
+}
+
+export interface AgentPublicConfig {
+  provider: AgentProvider;
+  model: string;
+  base_url: string;
+  agent_desktop_path: string;
+  photoshop_path: string;
+  use_screenshots: boolean;
+  headed_mode: boolean;
+  max_steps: number;
+  step_timeout_seconds: number;
+  has_api_key: boolean;
+  api_key_masked: string;
+  key_source: "file" | "env" | "none" | string;
+  provider_defaults: Record<string, { base_url: string; model: string }>;
+  hardware_guidance: Array<{ id: string; title: string; model: string; note: string }>;
+}
+
+export interface AgentConfigUpdatePayload {
+  provider?: AgentProvider;
+  model?: string;
+  base_url?: string;
+  api_key?: string;
+  clear_api_key?: boolean;
+  agent_desktop_path?: string;
+  photoshop_path?: string;
+  use_screenshots?: boolean;
+  headed_mode?: boolean;
+  max_steps?: number;
+  step_timeout_seconds?: number;
+}
+
 export interface ApplyGradingResponse {
   photo: PhotoRecord;
   engine_used: EngineType;
   fallback_triggered: boolean;
   fallback_reason: string | null;
+  agent_mode?: AgentMode;
+  simulated?: boolean;
+  agent_steps?: AgentStepTrace[];
 }
 
 export interface ProtocolResponse {

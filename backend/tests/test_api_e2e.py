@@ -368,3 +368,58 @@ def test_dual_engine_renders_and_delete_endpoints(tmp_path: Path) -> None:
         assert del_all.json()["deleted_original"] is True
         assert not orig_abs.exists()
         assert client.get(f"/api/photos/{pid}").status_code == 404
+
+
+def test_agent_config_and_gui_takeover_simulator_endpoints(tmp_path: Path) -> None:
+    library_root = tmp_path / "PixelFlowGuiAgent"
+    drop_source = tmp_path / "DropGui"
+    drop_source.mkdir(parents=True)
+    src = drop_source / "IMG_AGENT.JPG"
+    _write_sample_sunset_exif(src)
+
+    app = create_app(library_root=library_root, enable_watcher=False)
+    with TestClient(app) as client:
+        imp = client.post(
+            "/api/workspace/import-paths",
+            json={"paths": [str(drop_source)], "copy_outside_files": True},
+        )
+        assert imp.status_code == 200
+        pid = imp.json()["results"][0]["photo"]["id"]
+
+        cfg_res = client.get("/api/system/agent-config")
+        assert cfg_res.status_code == 200
+        assert "hardware_guidance" in cfg_res.json()
+
+        upd = client.put(
+            "/api/system/agent-config",
+            json={
+                "provider": "gemini",
+                "model": "gemini-2.5-flash",
+                "api_key": "AIzaSyDemoKey6789",
+            },
+        )
+        assert upd.status_code == 200
+        assert upd.json()["config"]["api_key_masked"] == "AIza...6789"
+
+        # 切换到无 Key 演练模式并测试 VLM + desktop_gui_agent 全接管接口
+        client.put("/api/system/agent-config", json={"provider": "mock_demo"})
+        test_vlm = client.post("/api/system/agent-config/test-vlm")
+        assert test_vlm.status_code == 200
+        assert test_vlm.json()["ok"] is True
+
+        gui_res = client.post(
+            f"/api/grading/photos/{pid}/apply",
+            json={
+                "preset_id": "kodak_portra",
+                "engine": "agent_ps",
+                "agent_mode": "desktop_gui_agent",
+                "instruction": "打开 Camera Raw 去雾并提亮阴影",
+                "recompute_ai_params": True,
+            },
+        )
+        assert gui_res.status_code == 200
+        gdata = gui_res.json()
+        assert gdata["agent_mode"] == "desktop_gui_agent"
+        assert gdata["simulated"] is True
+        assert gdata["engine_used"] == "agent_ps"
+        assert len(gdata["agent_steps"]) >= 5
