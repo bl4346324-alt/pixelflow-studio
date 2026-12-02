@@ -232,6 +232,7 @@ export interface HealthResponse {
     clip_available: boolean;
     ready: boolean;
   };
+  lan_urls?: string[];
 }
 
 export interface HistogramChannelSet {

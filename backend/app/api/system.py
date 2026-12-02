@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import ipaddress
+import os
 import platform
+import re
+import socket
 import subprocess
-
+import threading
+import time
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
@@ -22,6 +27,96 @@ from app.agent import (
 
 router = APIRouter(prefix="/api", tags=["system"])
 
+_LAN_NETWORKS = (
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("100.64.0.0/10"),  # Tailscale / CGNAT 虚拟组网网段
+)
+_LAN_CACHE_LOCK = threading.Lock()
+_LAN_CACHE_IPS: list[str] = []
+_LAN_CACHE_AT = 0.0
+_LAN_CACHE_TTL = 15.0
+
+
+def _is_usable_lan_ip(ip_str: str) -> bool:
+    try:
+        addr = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return False
+    return addr.version == 4 and any(addr in net for net in _LAN_NETWORKS)
+
+
+def _ip_sort_key(ip_str: str) -> tuple[int, str]:
+    if ip_str.startswith("192.168."):
+        return (0, ip_str)
+    if ip_str.startswith("10."):
+        return (1, ip_str)
+    if ip_str.startswith("172."):
+        return (2, ip_str)
+    return (3, ip_str)
+
+
+def detect_lan_ips() -> list[str]:
+    """快速探测本机局域网 / Tailscale IPv4 地址（避开 TUN 代理假 IP 与阻塞性 mDNS 查询）。"""
+    now = time.monotonic()
+    with _LAN_CACHE_LOCK:
+        if _LAN_CACHE_AT > 0 and (now - _LAN_CACHE_AT) < _LAN_CACHE_TTL:
+            return list(_LAN_CACHE_IPS)
+
+    candidates: set[str] = set()
+    sys_name = platform.system()
+
+    # 1) 网卡表提取（Windows/macOS/Linux 均在数毫秒内返回，无网络阻塞）
+    cmd_args: list[str] | None = None
+    if sys_name == "Darwin":
+        cmd_args = ["ifconfig"]
+    elif sys_name == "Linux":
+        cmd_args = ["ip", "-4", "-o", "addr", "show", "scope", "global"]
+    elif sys_name == "Windows":
+        cmd_args = ["ipconfig"]
+
+    if cmd_args:
+        try:
+            extra_kwargs: dict[str, Any] = {}
+            if hasattr(subprocess, "CREATE_NO_WINDOW"):
+                extra_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW")
+            out = subprocess.check_output(cmd_args, text=True, timeout=1.0, errors="ignore", **extra_kwargs)
+            if sys_name == "Windows":
+                for line in out.splitlines():
+                    low = line.lower()
+                    if "ipv4" in low or "ip address" in low:
+                        for match in re.findall(r"\b(\d{1,3}(?:\.\d{1,3}){3})\b", line):
+                            if _is_usable_lan_ip(match):
+                                candidates.add(match)
+            else:
+                for match in re.findall(r"\binet\s+(\d{1,3}(?:\.\d{1,3}){3})(?:/|\b)", out):
+                    if _is_usable_lan_ip(match):
+                        candidates.add(match)
+        except Exception:
+            pass
+
+    # 2) UDP 路由表探测兜底（Linux 无 iproute2 时也能拿到出口网卡 IP）
+    for probe_target in ("192.168.1.1", "10.0.0.1", "100.100.100.100", "8.8.8.8"):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect((probe_target, 80))
+                ip_str = s.getsockname()[0]
+                if _is_usable_lan_ip(ip_str):
+                    candidates.add(ip_str)
+        except OSError:
+            pass
+
+    ordered = sorted(candidates, key=_ip_sort_key)
+    with _LAN_CACHE_LOCK:
+        globals()["_LAN_CACHE_IPS"] = ordered
+        globals()["_LAN_CACHE_AT"] = time.monotonic()
+    return ordered
+
+
+def detect_lan_urls(port: int = 8000) -> list[str]:
+    return [f"http://{ip}:{port}" for ip in detect_lan_ips()]
+
 
 class OpenSettingsRequest(BaseModel):
     uri: str
@@ -30,11 +125,14 @@ class OpenSettingsRequest(BaseModel):
 @router.get("/health")
 def health_check(request: Request) -> dict:
     runtime = request.app.state.runtime
+    raw_port = os.environ.get("PIXELFLOW_PORT")
+    port = int(raw_port) if raw_port and raw_port.isdigit() else (request.url.port or 8000)
     return {
         "status": "ok",
         "library_root": str(runtime.library_root),
         "watcher_running": runtime.watcher.is_running,
         "classifier": runtime.classifier.status,
+        "lan_urls": detect_lan_urls(port),
     }
 
 

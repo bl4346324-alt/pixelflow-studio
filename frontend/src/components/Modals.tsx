@@ -9,6 +9,7 @@ import type {
   EngineType,
   EnvCheckReport,
   GalleryCardItem,
+  HealthResponse,
   PhotoRecord,
   PresetCard,
   ProtocolResponse,
@@ -953,32 +954,96 @@ export const DeleteConfirmModal: React.FC<{
  * -------------------------------------------------------------------------- */
 export const ServerConnectionModal: React.FC<{
   open: boolean;
+  health?: HealthResponse | null;
+  isMobile?: boolean;
   onClose: () => void;
   onConnected: () => void;
-}> = ({ open, onClose, onConnected }) => {
+}> = ({ open, health = null, isMobile = false, onClose, onConnected }) => {
   const [urlInput, setUrlInput] = useState("");
   const [testing, setTesting] = useState(false);
+  const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<{ ok: boolean; msg: string } | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setUrlInput(getStoredServerUrl() || getApiBase() || "");
     setTestResult(null);
+    setCopiedUrl(null);
   }, [open]);
 
   if (!open) return null;
 
   const activeBase = getApiBase() || "同源服务（桌面/Vite 代理）";
+  const lanUrls = health?.lan_urls || [];
+
+  const handleCopyLanUrl = async (url: string) => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+      } else {
+        const el = document.createElement("textarea");
+        el.value = url;
+        el.style.position = "fixed";
+        el.style.opacity = "0";
+        document.body.appendChild(el);
+        el.select();
+        document.execCommand("copy");
+        document.body.removeChild(el);
+      }
+      setCopiedUrl(url);
+    } catch {
+      setCopiedUrl(url);
+    }
+    window.setTimeout(() => setCopiedUrl((cur) => (cur === url ? null : cur)), 2000);
+  };
 
   return (
     <div className="modal-backdrop open" onClick={(e) => e.target === e.currentTarget && onClose()}>
       <div className="modal">
         <div className="modal-header">
-          <div className="modal-title">📡 桌面端服务连接设置（Android / 局域网协同）</div>
+          <div className="modal-title">📡 桌面端服务连接设置（手机 / 局域网协同）</div>
           <button className="modal-close" onClick={onClose}>×</button>
         </div>
 
         <div className="modal-body">
+          {!isMobile && lanUrls.length > 0 && (
+            <div className="check-card" style={{ flexDirection: "column", alignItems: "stretch", gap: "8px" }}>
+              <div style={{ fontSize: "12px", fontWeight: 600, color: "var(--text-primary)" }}>
+                本台电脑可供手机端填入的局域网地址
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                {lanUrls.map((url) => (
+                  <div
+                    key={url}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: "8px",
+                      padding: "6px 10px",
+                      borderRadius: "6px",
+                      background: "var(--bg-elevated)",
+                      border: "1px solid var(--border-subtle)",
+                    }}
+                  >
+                    <code style={{ fontSize: "12px", wordBreak: "break-all" }}>{url}</code>
+                    <button
+                      type="button"
+                      className="btn"
+                      style={{ flexShrink: 0, padding: "4px 10px", fontSize: "11.5px" }}
+                      onClick={() => handleCopyLanUrl(url)}
+                    >
+                      {copiedUrl === url ? "✓ 已复制" : "复制地址"}
+                    </button>
+                  </div>
+                ))}
+              </div>
+              <div style={{ fontSize: "11px", color: "var(--text-muted)" }}>
+                桌面端默认已允许同 Wi-Fi（或 Tailscale 虚拟局域网）手机接入，同一地址也可用手机浏览器直接打开。
+              </div>
+            </div>
+          )}
+
           <div className="check-card" style={{ flexDirection: "column", alignItems: "stretch", gap: "8px" }}>
             <div style={{ fontSize: "12px", color: "var(--text-secondary)" }}>
               当前生效服务端：<code>{activeBase}</code>
@@ -998,11 +1063,11 @@ export const ServerConnectionModal: React.FC<{
                   setTesting(true);
                   setTestResult(null);
                   try {
-                    const health = await testServerConnection(urlInput);
+                    const healthResp = await testServerConnection(urlInput);
                     setStoredServerUrl(urlInput);
                     setTestResult({
                       ok: true,
-                      msg: `已连通（状态: ${health.status} · 图库 ${health.library_root}）`,
+                      msg: `已连通（状态: ${healthResp.status} · 图库 ${healthResp.library_root}）`,
                     });
                     onConnected();
                   } catch (err) {
@@ -1012,7 +1077,7 @@ export const ServerConnectionModal: React.FC<{
                   }
                 }}
               >
-                {testing ? "⏳ 测试中..." : "测试并保存"}
+                {testing ? "测试中..." : "测试并保存"}
               </button>
               <button
                 className="btn"
@@ -1020,7 +1085,7 @@ export const ServerConnectionModal: React.FC<{
                 onClick={() => {
                   setStoredServerUrl("");
                   setUrlInput(getApiBase());
-                  setTestResult({ ok: true, msg: "已恢复本机默认服务地址" });
+                  setTestResult({ ok: true, msg: "已恢复默认服务地址" });
                   onConnected();
                 }}
               >
@@ -1035,10 +1100,9 @@ export const ServerConnectionModal: React.FC<{
                   padding: "7px 9px",
                   borderRadius: "6px",
                   background: testResult.ok ? "rgba(16, 185, 129, 0.14)" : "rgba(239, 68, 68, 0.14)",
-                  color: testResult.ok ? "#6ee7b7" : "#fca5a5",
+                  color: testResult.ok ? "#10b981" : "#ef4444",
                 }}
               >
-                {testResult.ok ? "✅ " : "❌ "}
                 {testResult.msg}
               </div>
             )}
@@ -1058,12 +1122,12 @@ export const ServerConnectionModal: React.FC<{
             <div style={{ fontWeight: 600, color: "var(--text-primary)", marginBottom: "4px" }}>
               手机端（Android APK / 手机浏览器）连入电脑图库步骤：
             </div>
-            <div>1. 确保手机与 Mac / Windows 电脑连入同一个 Wi-Fi 局域网；</div>
+            <div>1. 确保手机与 Mac / Windows 电脑连入同一个 Wi-Fi 局域网（或已登录同一 Tailscale 虚拟局域网）；</div>
             <div>
-              2. 在电脑端启动带局域网监听的服务：<code>python scripts/dev.py --lan</code>（或 Sidecar 传 <code>--host 0.0.0.0</code>）；
+              2. 打包版桌面客户端已默认开放局域网接入（若首次系统弹出防火墙提示请点「允许」；源码调试请用 <code>python scripts/dev.py --lan</code> 启动）；
             </div>
             <div>
-              3. 将终端打印的 <code>http://&lt;电脑局域网IP&gt;:8000</code> 填入上方并点击「测试并保存」，即可在手机看图、搜图、调色并上传照片到 <code>Inbox_Mobile/</code>。
+              3. 将电脑端显示的 <code>http://&lt;电脑局域网IP&gt;:8000</code> 填入上方并点击「测试并保存」，即可在手机预览成片/原图、搜图或回传照片到 <code>Inbox_Mobile/</code>。
             </div>
           </div>
         </div>

@@ -14,10 +14,10 @@ mod desktop_runtime {
     }
 
     pub fn setup_app(app: &mut App) {
-        // 仅在发布打包态自动拉起 Python Sidecar；开发态由 scripts/dev.py 管理
+        // 仅在发布打包态自动拉起 Python Sidecar（默认绑定 0.0.0.0 以便同 Wi-Fi / 虚拟局域网手机端直连）；开发态由 scripts/dev.py 管理
         if !cfg!(debug_assertions) {
             if let Ok(cmd) = app.shell().sidecar("pixelflow-backend") {
-                if let Ok((_rx, child)) = cmd.spawn() {
+                if let Ok((_rx, child)) = cmd.args(["--host", "0.0.0.0"]).spawn() {
                     if let Some(state) = app.try_state::<SidecarState>() {
                         *state.0.lock().unwrap() = Some(child);
                     }

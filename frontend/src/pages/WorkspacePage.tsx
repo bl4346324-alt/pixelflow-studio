@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { CompareView } from "../components/CompareView";
 import { GalleryView, type ViewMode } from "../components/GalleryView";
 import { InspectorPanel } from "../components/InspectorPanel";
+import { MobileAppView } from "../components/MobileAppView";
 import {
   BatchExportModal,
   CategoryConfigModal,
@@ -75,6 +76,20 @@ export const WorkspacePage: React.FC = () => {
   const [modalTreeOpen, setModalTreeOpen] = useState(false);
   const [modalServerOpen, setModalServerOpen] = useState(false);
   const [serverEpoch, setServerEpoch] = useState(0);
+  const [connectionError, setConnectionError] = useState(false);
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    return window.matchMedia("(max-width: 768px)").matches;
+  });
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const mql = window.matchMedia("(max-width: 768px)");
+    const onChange = (ev: MediaQueryListEvent) => setIsMobileViewport(ev.matches);
+    setIsMobileViewport(mql.matches);
+    mql.addEventListener("change", onChange);
+    return () => mql.removeEventListener("change", onChange);
+  }, []);
 
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -144,13 +159,16 @@ export const WorkspacePage: React.FC = () => {
   }, [activeScope, activeMonth, engineFilter, searchQuery, pushToast]);
 
   useEffect(() => {
-    loadMetadata().catch((err) => {
-      pushToast("后端连接失败", `请确认 FastAPI 服务已启动或点击「📡 连接」配置桌面端地址 (${String(err)})`, "error");
-      const isMobile = typeof navigator !== "undefined" && /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
-      if (isMobile && !getStoredServerUrl()) {
-        setModalServerOpen(true);
-      }
-    });
+    loadMetadata()
+      .then(() => setConnectionError(false))
+      .catch((err) => {
+        setConnectionError(true);
+        pushToast("后端连接失败", `请确认 FastAPI 服务已启动或点击「📡 连接」配置桌面端地址 (${String(err)})`, "error");
+        const isMobile = typeof navigator !== "undefined" && /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
+        if (isMobile && !getStoredServerUrl()) {
+          setModalServerOpen(true);
+        }
+      });
   }, [loadMetadata, pushToast, serverEpoch]);
 
   useEffect(() => {
@@ -503,6 +521,73 @@ export const WorkspacePage: React.FC = () => {
   const exportTargetIds = useMemo(() => exportTargets.map((t) => t.photo_id), [exportTargets]);
 
   const defaultExportDir = health?.library_root ? `${health.library_root}_Exports` : "~/Desktop/PixelFlow_Export";
+
+  // 手机端：每张照片只展示一张首选成片卡片（不展开双引擎重复卡片，也不展示任何修图按钮）
+  const mobilePhotoCards = useMemo<GalleryCardItem[]>(() => {
+    return photos.map((photo) => {
+      const renders = photo.renders || [];
+      const psRender = renders.find((r) => r.engine === "agent_ps");
+      const builtinRender = renders.find((r) => r.engine === "builtin");
+      const preferred =
+        (photo.active_engine === "agent_ps" ? psRender || builtinRender : builtinRender || psRender) || null;
+      return {
+        key: photo.id,
+        photo,
+        render: preferred,
+        engine: preferred ? preferred.engine : photo.render_path ? photo.active_engine : null,
+        presetId: preferred?.preset_id || photo.active_preset,
+        gradingJson: preferred?.grading_json || photo.grading_json,
+        psdPath: preferred?.psd_path ?? photo.psd_path,
+        updatedAt: preferred?.updated_at || photo.updated_at,
+      };
+    });
+  }, [photos]);
+
+  if (isMobileViewport) {
+    return (
+      <>
+        <MobileAppView
+          health={health}
+          stats={stats}
+          categories={config?.categories || []}
+          pendingFolderName={config?.pending_folder || "待确认"}
+          cards={mobilePhotoCards}
+          activeScope={activeScope}
+          searchQuery={searchQuery}
+          connectionError={connectionError}
+          onSearchChange={setSearchQuery}
+          onSelectScope={(scope) => {
+            setActiveMonth(null);
+            setActiveScope(scope);
+          }}
+          onOpenServerConfig={() => setModalServerOpen(true)}
+          onRefreshLibrary={async () => {
+            await Promise.all([loadMetadata(), loadPhotos()]);
+          }}
+          onToast={pushToast}
+        />
+
+        <ServerConnectionModal
+          open={modalServerOpen}
+          onClose={() => setModalServerOpen(false)}
+          onConnected={() => {
+            setConnectionError(false);
+            setServerEpoch((v) => v + 1);
+            pushToast("服务端连接已切换", "正在重新加载电脑相册", "success");
+          }}
+        />
+
+        <div className="toast-stack">
+          {toasts.map((t) => (
+            <div key={t.id} className={`toast ${t.type}`}>
+              <div className="toast-title">{t.title}</div>
+              <div className="toast-msg">{t.msg}</div>
+            </div>
+          ))}
+        </div>
+      </>
+    );
+  }
 
   return (
     <div className="app-shell">
@@ -859,6 +944,8 @@ export const WorkspacePage: React.FC = () => {
 
       <ServerConnectionModal
         open={modalServerOpen}
+        health={health}
+        isMobile={isMobileViewport}
         onClose={() => setModalServerOpen(false)}
         onConnected={() => {
           setServerEpoch((v) => v + 1);

@@ -13,8 +13,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="PixelFlow Studio Sidecar Backend")
     parser.add_argument(
         "--host",
-        default=os.environ.get("PIXELFLOW_HOST", "127.0.0.1"),
-        help="Bind host (use 0.0.0.0 for LAN mobile access)",
+        default=os.environ.get("PIXELFLOW_HOST", "0.0.0.0"),
+        help="Bind host (defaults to 0.0.0.0 for LAN mobile access; pass 127.0.0.1 for local-only)",
     )
     parser.add_argument(
         "--port",

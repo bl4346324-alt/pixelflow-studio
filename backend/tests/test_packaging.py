@@ -82,10 +82,16 @@ def test_sidecar_builder_and_manifest_patch(tmp_path: Path) -> None:
 
     from app.sidecar_entry import parse_args
 
+    default_parsed = parse_args([])
+    assert default_parsed.host == "0.0.0.0"
+
     parsed = parse_args(["--host", "0.0.0.0", "--port", "9010", "--library-root", str(tmp_path)])
     assert parsed.host == "0.0.0.0"
     assert parsed.port == 9010
     assert parsed.library_root == str(tmp_path)
+
+    lib_rs = (ROOT / "frontend" / "src-tauri" / "src" / "lib.rs").read_text(encoding="utf-8")
+    assert '"--host"' in lib_rs and '"0.0.0.0"' in lib_rs
 
     pkg_mod = _load_script_module("pf_package_app", "scripts/package_app.py")
     manifest = tmp_path / "AndroidManifest.xml"
@@ -99,12 +105,26 @@ def test_sidecar_builder_and_manifest_patch(tmp_path: Path) -> None:
 
 
 def test_android_tauri_and_lan_cors_headers(tmp_path: Path) -> None:
+    from app.api.system import _is_usable_lan_ip
+
+    assert _is_usable_lan_ip("192.168.10.116") is True
+    assert _is_usable_lan_ip("100.88.12.34") is True
+    assert _is_usable_lan_ip("198.18.0.1") is False
+    assert _is_usable_lan_ip("127.0.0.1") is False
+
     app = create_app(library_root=tmp_path / "CorsLib", enable_watcher=False)
     with TestClient(app) as client:
-        for origin in ("http://tauri.localhost", "https://tauri.localhost", "http://192.168.1.88:1420"):
+        for origin in (
+            "http://tauri.localhost",
+            "https://tauri.localhost",
+            "http://192.168.1.88:1420",
+            "http://100.88.12.34:1420",
+            "https://studio-mac.ts.net:8000",
+        ):
             resp = client.get("/api/health", headers={"Origin": origin})
             assert resp.status_code == 200
             assert resp.headers.get("access-control-allow-origin") == origin
+            assert isinstance(resp.json().get("lan_urls"), list)
 
 
 def test_github_release_workflow_yaml_valid() -> None:

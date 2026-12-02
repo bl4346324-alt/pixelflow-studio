@@ -64,7 +64,17 @@ def create_app(
             "http://tauri.localhost",
             "https://tauri.localhost",
         ],
-        allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1|tauri\.localhost|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[0-1])\.\d+\.\d+)(:\d+)?$",
+        allow_origin_regex=(
+            r"^https?://("
+            r"localhost|127\.0\.0\.1|tauri\.localhost|"
+            r"192\.168\.\d+\.\d+|"
+            r"10\.\d+\.\d+\.\d+|"
+            r"172\.(?:1[6-9]|2\d|3[0-1])\.\d+\.\d+|"
+            r"100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+|"
+            r"[a-zA-Z0-9-]+\.local|"
+            r"[a-zA-Z0-9.-]+\.ts\.net"
+            r")(:\d+)?$"
+        ),
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],

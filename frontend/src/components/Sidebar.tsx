@@ -15,7 +15,7 @@ interface SidebarProps {
   onOpenWorkspaceTree: () => void;
 }
 
-const CATEGORY_ICONS: Record<string, string> = {
+export const CATEGORY_ICONS: Record<string, string> = {
   人像: "👤",
   自然风光: "🏔️",
   街拍: "🌃",

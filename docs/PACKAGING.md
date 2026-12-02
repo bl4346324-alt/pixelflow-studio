@@ -8,7 +8,7 @@
 | **Windows** | `.exe` (NSIS) / `.msi` | Tauri 桌面壳 + PyInstaller `.exe` Sidecar（含 `rawpy`/`onnxruntime`/`pillow_heif`/`freeze_support`） | 图标、Windows 覆盖配置与打包脚本已就绪 |
 | **Android 手机** | `.apk` / `.aab` | Tauri v2 Android Shell（连接局域网内的 Mac/Windows 后端运行） | 已剥离桌面 Sidecar 依赖、生成 Android 自适应图标、配好手机响应式布局与「📡 连接」配置入口（需本机配置 Rust Android Target + Android SDK/NDK 后出包） |
 
-> **说明**：PyInstaller、`onnxruntime`、`rawpy` 与 `Photoshop` 仅运行在桌面 CPU/操作系统上，因此 Android 客户端定位为**随身轻量化相册协同端**（连接同一 Wi-Fi 下运行中的 Mac/Windows 服务端的 `--lan` 模式看图、搜图、调色、上传照片到 `Inbox_Mobile/`）。离家断网后的手机本地纯离线缓存属于 Phase 5 Syncthing 规划范围。
+> **说明**：PyInstaller、`onnxruntime`、`rawpy` 与 `Photoshop` 仅运行在桌面 CPU/操作系统上，因此 Android 客户端定位为**随身轻量化相册协同端**（连接同一 Wi-Fi 或 Tailscale 下运行中的 Mac/Windows 桌面服务端预览成片/原图、搜图、保存到手机并回传照片到 `Inbox_Mobile/`）。离家断网后的手机本地纯离线缓存属于 Phase 5 Syncthing 规划范围。
 
 ---
 
@@ -116,11 +116,8 @@ backend/.venv/bin/python scripts/package_app.py --target android
 4. 调用 `pnpm exec tauri android build --apk` 生成可安装 `.apk`（位于 `frontend/src-tauri/gen/android/app/build/outputs/apk/universal/release/`）
 
 ### 安卓端首次使用连电脑方式
-1. 在 Mac / Windows 上用局域网模式启动后端：
-   ```bash
-   python scripts/dev.py --lan
-   ```
-   终端会输出电脑的局域网地址，例如 `http://192.168.1.100:8000`。
-2. 确保手机和电脑在同一 Wi-Fi 下，打开手机上的 **PixelFlow Studio** App：
-   - 点顶部 **「📡 连接」**（首次若检测到移动端无法连本机 `127.0.0.1` 会自动弹出），填入 `http://192.168.1.100:8000` 点 **「测试并保存」** 即可。
-   - **免装 APK 临时体验方案**：因为后端开启了 SPA 静态兜底，同一 Wi-Fi 下用手机自带浏览器直接打开 `http://192.168.1.100:8000` 也可立即访问。
+1. 打开已打包安装的 Mac / Windows 桌面客户端（已默认绑定 `0.0.0.0:8000` 开放局域网接入；首次若系统弹出防火墙拦截提示请点击「允许」）。点顶部 **「📡 连接」** 即可直接复制显示的 `http://<电脑局域网IP>:8000` 地址。
+   - 若通过源码运行，请使用局域网模式启动后端：`python scripts/dev.py --lan`。
+2. 确保手机和电脑在同一 Wi-Fi（或已接入同一 Tailscale 虚拟局域网）下，打开手机上的 **PixelFlow Studio** App：
+   - 点右上角连接图标（首次若检测到移动端无法连本机 `127.0.0.1` 会自动弹出），填入 `http://<电脑局域网IP>:8000` 点 **「测试并保存」** 即可。
+   - **免装 APK 临时体验方案**：因为后端开启了 SPA 静态兜底，同一 Wi-Fi 下用手机自带浏览器直接打开 `http://<电脑局域网IP>:8000` 也可立即访问。

@@ -93,7 +93,7 @@ export const CompareView: React.FC<CompareViewProps> = ({
 
   useEffect(() => {
     if (!isDraggingSplit) return;
-    const onMove = (e: MouseEvent) => {
+    const onMove = (e: PointerEvent) => {
       const frame = frameRef.current;
       if (!frame) return;
       const rect = frame.getBoundingClientRect();
@@ -101,11 +101,13 @@ export const CompareView: React.FC<CompareViewProps> = ({
       setSplitPct(pct);
     };
     const onUp = () => setIsDraggingSplit(false);
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
     return () => {
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
     };
   }, [isDraggingSplit]);
 
@@ -148,8 +150,9 @@ export const CompareView: React.FC<CompareViewProps> = ({
               maxHeight: "100%",
               width: frameAspect >= 1 ? "min(860px, 100%)" : "auto",
               height: frameAspect < 1 ? "min(620px, 100%)" : "auto",
+              touchAction: "none",
             }}
-            onMouseDown={(e) => {
+            onPointerDown={(e) => {
               setIsDraggingSplit(true);
               const rect = e.currentTarget.getBoundingClientRect();
               const pct = Math.max(0, Math.min(100, ((e.clientX - rect.left) / Math.max(1, rect.width)) * 100));
@@ -203,22 +206,24 @@ export const CompareView: React.FC<CompareViewProps> = ({
       </div>
 
       <div className="compare-controls-bar">
-        <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
           <button className="btn btn-sm" onClick={onBackToGrid}>
             ← 返回相册
           </button>
-          <span style={{ color: "var(--text-secondary)" }}>
+          <span className="compare-desktop-hint" style={{ color: "var(--text-secondary)" }}>
             拖拽中间分割线对比原图与成片 · 支持 <span className="kbd">Space</span> 键长按瞬间看原图
           </span>
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
           <button
             className="btn btn-sm"
-            onMouseDown={() => onSetSpacePeek(true)}
-            onMouseUp={() => onSetSpacePeek(false)}
-            onMouseLeave={() => onSetSpacePeek(false)}
+            style={{ touchAction: "none", userSelect: "none" }}
+            onPointerDown={() => onSetSpacePeek(true)}
+            onPointerUp={() => onSetSpacePeek(false)}
+            onPointerCancel={() => onSetSpacePeek(false)}
+            onPointerLeave={() => onSetSpacePeek(false)}
           >
-            👁️ 按住看原图 (Space)
+            👁️ 按住看原图
           </button>
           <button className="btn btn-sm" onClick={() => setSplitPct(50)}>
             50% 居中
