@@ -46,7 +46,7 @@ def create_app(
 
     app = FastAPI(
         title="PixelFlow Studio Backend",
-        version="0.1.5",
+        version="0.1.6",
         description="本地智能分类与双引擎 AI 修图工作台后端服务",
         lifespan=lifespan,
     )

@@ -1604,8 +1604,10 @@
     }
 
     .mob-nav-header {
-      height: 54px;
-      padding: max(4px, env(safe-area-inset-top)) 16px 0;
+      position: relative;
+      z-index: 10;
+      min-height: 54px;
+      padding: max(12px, calc(env(safe-area-inset-top) + 6px)) 16px 8px;
       background: rgba(255, 255, 255, 0.94);
       backdrop-filter: blur(16px);
       display: flex;
@@ -2076,7 +2078,7 @@
       background: rgba(255, 255, 255, 0.94);
       backdrop-filter: blur(20px);
       border-top: 1px solid rgba(15, 23, 42, 0.08);
-      padding: 6px 16px max(8px, env(safe-area-inset-bottom));
+      padding: 6px 16px max(10px, calc(env(safe-area-inset-bottom) + 6px));
       flex-shrink: 0;
     }
     .mob-bottom-tab {
@@ -2126,7 +2128,7 @@
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      padding: max(12px, env(safe-area-inset-top)) 12px 10px;
+      padding: max(12px, calc(env(safe-area-inset-top) + 6px)) 12px 10px;
       background: rgba(0, 0, 0, 0.68);
       backdrop-filter: blur(12px);
     }
