@@ -72,25 +72,20 @@ export const TopBar: React.FC<TopBarProps> = ({
       : `${envReport.badge_label} (点击查看)`;
 
   const shortRoot = libraryRoot.replace(/^\/Users\/[^/]+/, "~");
+  // Native Tauri desktop windows already render OS window title & controls directly above.
+  const isTauriDesktop = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
   return (
     <header className="topbar">
       <div className="topbar-left">
-        <div className="traffic-lights" aria-hidden="true">
-          <span className="tl-dot tl-red" />
-          <span className="tl-dot tl-yellow" />
-          <span className="tl-dot tl-green" />
-        </div>
-
-        <div className="brand">
+        <div className="brand" title="PixelFlow Studio">
           <div className="brand-icon">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="2.2">
               <circle cx="12" cy="12" r="9" />
               <path d="M12 3v6l5.2 3M21 12h-6l-3 5.2M12 21v-6l-5.2-3M3 12h6l3-5.2" />
             </svg>
           </div>
-          <span>PixelFlow Studio</span>
-          <span className="brand-tag">本地联调版</span>
+          {!isTauriDesktop && <span>PixelFlow Studio</span>}
         </div>
 
         <button

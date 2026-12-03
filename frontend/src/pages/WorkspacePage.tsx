@@ -102,8 +102,17 @@ export const WorkspacePage: React.FC = () => {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const hasConnectedOnceRef = useRef(false);
+  const isMobileViewportRef = useRef(isMobileViewport);
+  isMobileViewportRef.current = isMobileViewport;
+
+  useEffect(() => {
+    if (isMobileViewport) {
+      setToasts([]);
+    }
+  }, [isMobileViewport]);
 
   const pushToast = useCallback((title: string, msg: string, type: ToastItem["type"] = "info") => {
+    if (isMobileViewportRef.current) return;
     const id = Date.now() + Math.random();
     setToasts((prev) => [...prev, { id, title, msg, type }]);
     window.setTimeout(() => {
@@ -617,7 +626,6 @@ export const WorkspacePage: React.FC = () => {
           onRefreshLibrary={async () => {
             await Promise.all([loadMetadata(), loadPhotos()]);
           }}
-          onToast={pushToast}
         />
 
         <ServerConnectionModal
@@ -626,18 +634,8 @@ export const WorkspacePage: React.FC = () => {
           onConnected={() => {
             setConnectionError(false);
             setServerEpoch((v) => v + 1);
-            pushToast("服务端连接已切换", "正在重新加载电脑相册", "success");
           }}
         />
-
-        <div className="toast-stack">
-          {toasts.map((t) => (
-            <div key={t.id} className={`toast ${t.type}`}>
-              <div className="toast-title">{t.title}</div>
-              <div className="toast-msg">{t.msg}</div>
-            </div>
-          ))}
-        </div>
       </>
     );
   }

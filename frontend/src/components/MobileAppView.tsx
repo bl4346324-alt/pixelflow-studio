@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, getApiBase, getConfiguredServerUrl, getPhotoFileUrl } from "../services/api";
 import type {
   CategoryRule,
@@ -34,8 +34,25 @@ interface MobileAppViewProps {
   onSelectScope: (scope: NavScope) => void;
   onOpenServerConfig: () => void;
   onRefreshLibrary: () => Promise<void>;
-  onToast: (title: string, msg: string, type?: "info" | "success" | "warn" | "error") => void;
 }
+
+const SLIDE_GAP_PX = 20;
+const SWIPE_TRANSITION = "transform 280ms cubic-bezier(0.22, 1, 0.36, 1)";
+
+const getFilename = (relPath: string): string => {
+  const pos = relPath.lastIndexOf("/");
+  return pos >= 0 ? relPath.slice(pos + 1) : relPath;
+};
+
+const getCardImageUrl = (card: GalleryCardItem, preferOriginal: boolean): string =>
+  preferOriginal || !card.render
+    ? getPhotoFileUrl(card.photo.id, "original_preview", card.photo.id)
+    : getPhotoFileUrl(
+        card.photo.id,
+        "render",
+        card.updatedAt,
+        card.engine ?? undefined
+      );
 
 const QUICK_SEARCH_CHIPS = ["日落", "宠物", "街拍", "美食"];
 
@@ -114,6 +131,408 @@ const IconChevronLeft: React.FC = () => (
   </svg>
 );
 
+interface MobilePhotoViewerProps {
+  cards: GalleryCardItem[];
+  activeIndex: number;
+  onIndexChange: (nextIdx: number) => void;
+  onClose: () => void;
+}
+
+const MobilePhotoViewer: React.FC<MobilePhotoViewerProps> = ({
+  cards,
+  activeIndex,
+  onIndexChange,
+  onClose,
+}) => {
+  const [showOriginalInBox, setShowOriginalInBox] = useState(false);
+  const [showExifSheet, setShowExifSheet] = useState(false);
+  const [pendingIdx, setPendingIdx] = useState<number | null>(null);
+
+  const stageRef = useRef<HTMLDivElement>(null);
+  const trackRef = useRef<HTMLDivElement>(null);
+  const activeIndexRef = useRef(activeIndex);
+  activeIndexRef.current = activeIndex;
+  const dragOffsetRef = useRef(0);
+  const animStateRef = useRef<{
+    animating: boolean;
+    targetIdx: number | null;
+    timerId: number | null;
+  }>({ animating: false, targetIdx: null, timerId: null });
+  const gestureRef = useRef<{
+    active: boolean;
+    pointerId: number | null;
+    startX: number;
+    startY: number;
+    lastX: number;
+    axisLocked: "x" | "y" | null;
+    captured: boolean;
+    samples: Array<{ x: number; t: number }>;
+  }>({
+    active: false,
+    pointerId: null,
+    startX: 0,
+    startY: 0,
+    lastX: 0,
+    axisLocked: null,
+    captured: false,
+    samples: [],
+  });
+
+  const getStageWidth = useCallback(
+    () =>
+      stageRef.current?.clientWidth ||
+      (typeof window !== "undefined" ? window.innerWidth : 390),
+    []
+  );
+
+  const resetTrackPosition = useCallback(() => {
+    dragOffsetRef.current = 0;
+    if (trackRef.current) {
+      trackRef.current.style.transition = "none";
+      trackRef.current.style.transform = "translate3d(0px, 0, 0)";
+    }
+  }, []);
+
+  // Synchronously snap the virtual track back to 0 right as React shifts slide offsets
+  useLayoutEffect(() => {
+    setPendingIdx(null);
+    resetTrackPosition();
+  }, [activeIndex, resetTrackPosition]);
+
+  useEffect(() => {
+    return () => {
+      if (animStateRef.current.timerId !== null) {
+        window.clearTimeout(animStateRef.current.timerId);
+      }
+    };
+  }, []);
+
+  const commitAnimation = useCallback(() => {
+    const anim = animStateRef.current;
+    if (!anim.animating && anim.timerId === null) return;
+    if (anim.timerId !== null) {
+      window.clearTimeout(anim.timerId);
+      anim.timerId = null;
+    }
+    const targetIdx = anim.targetIdx;
+    anim.animating = false;
+    anim.targetIdx = null;
+    setPendingIdx(null);
+
+    if (targetIdx !== null && targetIdx !== activeIndexRef.current) {
+      dragOffsetRef.current = 0;
+      setShowOriginalInBox(false);
+      onIndexChange(targetIdx);
+      return;
+    }
+
+    resetTrackPosition();
+  }, [onIndexChange, resetTrackPosition]);
+
+  const animateToStep = useCallback(
+    (step: -1 | 0 | 1) => {
+      const track = trackRef.current;
+      const curIdx = activeIndexRef.current;
+      const nextIdx = Math.max(0, Math.min(cards.length - 1, curIdx + step));
+      const didMoveSlide = nextIdx !== curIdx;
+      const travel = getStageWidth() + SLIDE_GAP_PX;
+      const targetPx = didMoveSlide ? (step > 0 ? -travel : travel) : 0;
+
+      if (!track || Math.abs(targetPx - dragOffsetRef.current) < 0.5) {
+        if (animStateRef.current.timerId !== null) {
+          window.clearTimeout(animStateRef.current.timerId);
+        }
+        animStateRef.current = { animating: false, targetIdx: null, timerId: null };
+        setPendingIdx(null);
+        resetTrackPosition();
+        if (didMoveSlide) {
+          setShowOriginalInBox(false);
+          onIndexChange(nextIdx);
+        }
+        return;
+      }
+
+      if (animStateRef.current.timerId !== null) {
+        window.clearTimeout(animStateRef.current.timerId);
+      }
+      animStateRef.current.animating = true;
+      animStateRef.current.targetIdx = nextIdx;
+      setPendingIdx(didMoveSlide ? nextIdx : null);
+
+      // Commit the start frame before applying transition so programmatic steps always animate
+      void track.offsetWidth;
+      dragOffsetRef.current = targetPx;
+      track.style.transition = SWIPE_TRANSITION;
+      track.style.transform = `translate3d(${targetPx}px, 0, 0)`;
+
+      animStateRef.current.timerId = window.setTimeout(() => {
+        commitAnimation();
+      }, 320);
+    },
+    [cards.length, commitAnimation, getStageWidth, onIndexChange, resetTrackPosition]
+  );
+
+  const handleStepButton = useCallback(
+    (delta: -1 | 1) => {
+      if (animStateRef.current.animating) {
+        commitAnimation();
+        window.requestAnimationFrame(() => animateToStep(delta));
+        return;
+      }
+      animateToStep(delta);
+    },
+    [animateToStep, commitAnimation]
+  );
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    if ((e.target as HTMLElement).closest("button")) return;
+    if (gestureRef.current.active) return;
+
+    if (animStateRef.current.animating) {
+      commitAnimation();
+    }
+
+    const now = performance.now();
+    gestureRef.current = {
+      active: true,
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      lastX: e.clientX,
+      axisLocked: null,
+      captured: false,
+      samples: [{ x: e.clientX, t: now }],
+    };
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const g = gestureRef.current;
+    if (!g.active || g.pointerId !== e.pointerId) return;
+
+    const rawDx = e.clientX - g.startX;
+    const rawDy = e.clientY - g.startY;
+    g.lastX = e.clientX;
+
+    if (g.axisLocked === null) {
+      if (Math.abs(rawDx) < 6 && Math.abs(rawDy) < 6) return;
+      if (Math.abs(rawDy) > Math.abs(rawDx) * 1.15) {
+        g.axisLocked = "y";
+        return;
+      }
+      g.axisLocked = "x";
+      if (!g.captured) {
+        g.captured = true;
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // Ignore browsers without pointer capture
+        }
+      }
+    }
+
+    if (g.axisLocked !== "x") return;
+
+    const now = performance.now();
+    g.samples.push({ x: e.clientX, t: now });
+    while (g.samples.length > 6 || (g.samples.length > 2 && now - g.samples[0].t > 120)) {
+      g.samples.shift();
+    }
+
+    const curIdx = activeIndexRef.current;
+    const atStartEdge = curIdx <= 0 && rawDx > 0;
+    const atEndEdge = curIdx >= cards.length - 1 && rawDx < 0;
+    const dampedDx = atStartEdge || atEndEdge ? rawDx * 0.28 : rawDx;
+
+    dragOffsetRef.current = dampedDx;
+    if (trackRef.current) {
+      trackRef.current.style.transition = "none";
+      trackRef.current.style.transform = `translate3d(${dampedDx}px, 0, 0)`;
+    }
+  };
+
+  const handlePointerEnd = (e: React.PointerEvent<HTMLDivElement>, cancelled = false) => {
+    const g = gestureRef.current;
+    if (!g.active || g.pointerId !== e.pointerId) return;
+    g.active = false;
+    if (g.captured) {
+      try {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // Ignore
+      }
+    }
+
+    if (g.axisLocked !== "x") return;
+
+    const endX = cancelled ? g.lastX : e.clientX;
+    const rawDx = endX - g.startX;
+    const now = performance.now();
+    const refSample = g.samples.find((s) => now - s.t <= 120) || g.samples[0];
+    const dt = refSample ? Math.max(8, now - refSample.t) : 1000;
+    const vx = refSample ? (endX - refSample.x) / dt : 0;
+
+    const distThreshold = getStageWidth() * 0.2;
+    const curIdx = activeIndexRef.current;
+
+    let step: -1 | 0 | 1 = 0;
+    if (!cancelled) {
+      if ((rawDx > distThreshold || (vx > 0.32 && rawDx > 22)) && curIdx > 0) {
+        step = -1;
+      } else if ((rawDx < -distThreshold || (vx < -0.32 && rawDx < -22)) && curIdx < cards.length - 1) {
+        step = 1;
+      }
+    }
+
+    animateToStep(step);
+  };
+
+  const slides = useMemo(() => {
+    const out: Array<{ offset: -1 | 0 | 1; card: GalleryCardItem }> = [];
+    ([-1, 0, 1] as const).forEach((offset) => {
+      const idx = activeIndex + offset;
+      if (idx >= 0 && idx < cards.length) {
+        out.push({ offset, card: cards[idx] });
+      }
+    });
+    return out;
+  }, [activeIndex, cards]);
+
+  const displayIdx = pendingIdx ?? activeIndex;
+  const displayCard = cards[displayIdx] ?? cards[activeIndex];
+  if (!displayCard) return null;
+
+  return (
+    <div className="mob-viewer">
+      <div className="mob-viewer-top">
+        <button className="mob-viewer-icon-btn" onClick={onClose} aria-label="返回">
+          <IconBack />
+        </button>
+        <div className="mob-viewer-title">
+          <div>{displayCard.photo.exif_taken_at.slice(0, 10)}</div>
+          <div className="mob-viewer-sub">{displayCard.photo.category}</div>
+        </div>
+        <div className="mob-viewer-right">
+          {displayCard.render && (
+            <button
+              className={`mob-viewer-pill ${showOriginalInBox ? "active" : ""}`}
+              onClick={() => setShowOriginalInBox((v) => !v)}
+            >
+              {showOriginalInBox ? "原图" : "成片"}
+            </button>
+          )}
+          <a
+            className="mob-viewer-icon-btn"
+            href={getPhotoFileUrl(
+              displayCard.photo.id,
+              displayCard.render && !showOriginalInBox ? "render" : "original",
+              displayCard.updatedAt,
+              displayCard.engine ?? undefined
+            )}
+            download={getFilename(displayCard.photo.original_path)}
+            aria-label="保存到手机"
+            title="保存到手机"
+          >
+            <IconDownload />
+          </a>
+          <button
+            className={`mob-viewer-icon-btn ${showExifSheet ? "active" : ""}`}
+            onClick={() => setShowExifSheet((v) => !v)}
+            aria-label="照片信息"
+          >
+            <IconInfo />
+          </button>
+        </div>
+      </div>
+
+      <div
+        ref={stageRef}
+        className="mob-viewer-stage"
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={(e) => handlePointerEnd(e, false)}
+        onPointerCancel={(e) => handlePointerEnd(e, true)}
+      >
+        <button
+          className="mob-viewer-arrow left"
+          disabled={displayIdx <= 0}
+          onClick={() => handleStepButton(-1)}
+          aria-label="上一张"
+        >
+          <IconChevronLeft />
+        </button>
+
+        <div
+          ref={trackRef}
+          className="mob-viewer-track"
+          onTransitionEnd={(e) => {
+            if (e.target === trackRef.current && e.propertyName === "transform") {
+              commitAnimation();
+            }
+          }}
+        >
+          {slides.map(({ offset, card }) => (
+            <div
+              key={card.photo.id}
+              className="mob-viewer-slide"
+              style={{
+                transform: `translate3d(calc(${offset * 100}% + ${offset * SLIDE_GAP_PX}px), 0, 0)`,
+              }}
+            >
+              <img
+                className="mob-viewer-img"
+                src={getCardImageUrl(card, offset === 0 && showOriginalInBox)}
+                alt={card.photo.original_path}
+                draggable={false}
+              />
+            </div>
+          ))}
+        </div>
+
+        <button
+          className="mob-viewer-arrow right"
+          disabled={displayIdx >= cards.length - 1}
+          onClick={() => handleStepButton(1)}
+          aria-label="下一张"
+        >
+          <IconChevronRight />
+        </button>
+      </div>
+
+      {showExifSheet && (
+        <div className="mob-viewer-info">
+          <div className="mob-viewer-info-name">{getFilename(displayCard.photo.original_path)}</div>
+          <div className="mob-viewer-info-grid">
+            <div>
+              <span>设备</span>
+              <strong>
+                {[displayCard.photo.camera_info?.make, displayCard.photo.camera_info?.model]
+                  .filter(Boolean)
+                  .join(" ") || "未知"}
+              </strong>
+            </div>
+            <div>
+              <span>参数</span>
+              <strong>
+                {[
+                  displayCard.photo.camera_info?.focal_length_35mm || displayCard.photo.camera_info?.focal_length,
+                  displayCard.photo.camera_info?.aperture,
+                  displayCard.photo.camera_info?.shutter_speed,
+                  displayCard.photo.camera_info?.iso ? `ISO ${displayCard.photo.camera_info.iso}` : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ") || `${displayCard.photo.width}×${displayCard.photo.height}`}
+              </strong>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
 export const MobileAppView: React.FC<MobileAppViewProps> = ({
   health,
   stats,
@@ -127,18 +546,14 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
   onSelectScope,
   onOpenServerConfig,
   onRefreshLibrary,
-  onToast,
 }) => {
   const [tab, setTab] = useState<MobileTab>("photos");
   const [searchOpen, setSearchOpen] = useState(Boolean(searchQuery));
   const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
-  const [showOriginalInBox, setShowOriginalInBox] = useState(false);
-  const [showExifSheet, setShowExifSheet] = useState(false);
 
   const [queue, setQueue] = useState<UploadQueueItem[]>([]);
   const [isUploading, setIsUploading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const touchStartXRef = useRef<number | null>(null);
   const queueRef = useRef<UploadQueueItem[]>([]);
   queueRef.current = queue;
 
@@ -150,9 +565,17 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
     };
   }, []);
 
+  useEffect(() => {
+    if (lightboxIdx === null) return;
+    if (cards.length === 0) {
+      setLightboxIdx(null);
+    } else if (lightboxIdx >= cards.length) {
+      setLightboxIdx(cards.length - 1);
+    }
+  }, [lightboxIdx, cards.length]);
+
   const isConnected = Boolean(health && !connectionError);
   const serverLabel = getConfiguredServerUrl() || getApiBase() || "本机直连";
-  const activeCard = lightboxIdx !== null ? cards[lightboxIdx] ?? null : null;
 
   // 按拍摄年月自然分组（保持原生相册浏览节奏）
   const monthGroups = useMemo(() => {
@@ -176,9 +599,6 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
   const processUploadQueue = async (itemsToRun: UploadQueueItem[]) => {
     if (!itemsToRun.length) return;
     setIsUploading(true);
-    let ingested = 0;
-    let duplicate = 0;
-    let failed = 0;
 
     for (const target of itemsToRun) {
       setQueue((prev) =>
@@ -187,15 +607,12 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
       try {
         const res = await api.uploadPhoto(target.file);
         const st: QueueItemStatus = res.status === "duplicate" ? "duplicate" : "ingested";
-        if (st === "ingested") ingested++;
-        else duplicate++;
         setQueue((prev) =>
           prev.map((q) =>
             q.id === target.id ? { ...q, status: st, category: res.photo?.category } : q
           )
         );
       } catch (err) {
-        failed++;
         setQueue((prev) =>
           prev.map((q) =>
             q.id === target.id ? { ...q, status: "error", error: String(err) } : q
@@ -206,11 +623,6 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
 
     setIsUploading(false);
     await onRefreshLibrary().catch(() => {});
-    onToast(
-      failed > 0 ? "部分照片传输失败" : "批量传输完成",
-      `已归档 ${ingested} 张${duplicate ? ` · 重复跳过 ${duplicate} 张` : ""}${failed ? ` · 失败 ${failed} 张` : ""}`,
-      failed > 0 ? "warn" : "success"
-    );
   };
 
   const handlePickFiles = (files: FileList | null) => {
@@ -246,20 +658,6 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
 
   const openLightbox = (idx: number) => {
     setLightboxIdx(idx);
-    setShowOriginalInBox(false);
-    setShowExifSheet(false);
-  };
-
-  const stepLightbox = (delta: number) => {
-    if (lightboxIdx === null || !cards.length) return;
-    const next = Math.max(0, Math.min(cards.length - 1, lightboxIdx + delta));
-    setLightboxIdx(next);
-    setShowOriginalInBox(false);
-  };
-
-  const getFilename = (relPath: string) => {
-    const pos = relPath.lastIndexOf("/");
-    return pos >= 0 ? relPath.slice(pos + 1) : relPath;
   };
 
   const visibleCats = categories.filter((c) => !c.hide_from_timeline);
@@ -563,123 +961,13 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
       </nav>
 
       {/* Full-Screen Clean Photo Lightbox */}
-      {activeCard && lightboxIdx !== null && (
-        <div
-          className="mob-viewer"
-          onTouchStart={(e) => {
-            touchStartXRef.current = e.touches[0]?.clientX ?? null;
-          }}
-          onTouchEnd={(e) => {
-            if (touchStartXRef.current === null) return;
-            const dx = (e.changedTouches[0]?.clientX ?? touchStartXRef.current) - touchStartXRef.current;
-            touchStartXRef.current = null;
-            if (dx > 48) stepLightbox(-1);
-            else if (dx < -48) stepLightbox(1);
-          }}
-        >
-          <div className="mob-viewer-top">
-            <button className="mob-viewer-icon-btn" onClick={() => setLightboxIdx(null)} aria-label="返回">
-              <IconBack />
-            </button>
-            <div className="mob-viewer-title">
-              <div>{activeCard.photo.exif_taken_at.slice(0, 10)}</div>
-              <div className="mob-viewer-sub">{activeCard.photo.category}</div>
-            </div>
-            <div className="mob-viewer-right">
-              {activeCard.render && (
-                <button
-                  className={`mob-viewer-pill ${showOriginalInBox ? "active" : ""}`}
-                  onClick={() => setShowOriginalInBox((v) => !v)}
-                >
-                  {showOriginalInBox ? "原图" : "成片"}
-                </button>
-              )}
-              <a
-                className="mob-viewer-icon-btn"
-                href={getPhotoFileUrl(
-                  activeCard.photo.id,
-                  activeCard.render && !showOriginalInBox ? "render" : "original",
-                  activeCard.updatedAt,
-                  activeCard.engine ?? undefined
-                )}
-                download={getFilename(activeCard.photo.original_path)}
-                aria-label="保存到手机"
-                title="保存到手机"
-              >
-                <IconDownload />
-              </a>
-              <button
-                className={`mob-viewer-icon-btn ${showExifSheet ? "active" : ""}`}
-                onClick={() => setShowExifSheet((v) => !v)}
-                aria-label="照片信息"
-              >
-                <IconInfo />
-              </button>
-            </div>
-          </div>
-
-          <div className="mob-viewer-stage">
-            <button
-              className="mob-viewer-arrow left"
-              disabled={lightboxIdx <= 0}
-              onClick={() => stepLightbox(-1)}
-              aria-label="上一张"
-            >
-              <IconChevronLeft />
-            </button>
-            <img
-              className="mob-viewer-img"
-              src={
-                showOriginalInBox || !activeCard.render
-                  ? getPhotoFileUrl(activeCard.photo.id, "original_preview", activeCard.photo.id)
-                  : getPhotoFileUrl(
-                      activeCard.photo.id,
-                      "render",
-                      activeCard.updatedAt,
-                      activeCard.engine ?? undefined
-                    )
-              }
-              alt={activeCard.photo.original_path}
-            />
-            <button
-              className="mob-viewer-arrow right"
-              disabled={lightboxIdx >= cards.length - 1}
-              onClick={() => stepLightbox(1)}
-              aria-label="下一张"
-            >
-              <IconChevronRight />
-            </button>
-          </div>
-
-          {showExifSheet && (
-            <div className="mob-viewer-info">
-              <div className="mob-viewer-info-name">{getFilename(activeCard.photo.original_path)}</div>
-              <div className="mob-viewer-info-grid">
-                <div>
-                  <span>设备</span>
-                  <strong>
-                    {[activeCard.photo.camera_info?.make, activeCard.photo.camera_info?.model]
-                      .filter(Boolean)
-                      .join(" ") || "未知"}
-                  </strong>
-                </div>
-                <div>
-                  <span>参数</span>
-                  <strong>
-                    {[
-                      activeCard.photo.camera_info?.focal_length_35mm || activeCard.photo.camera_info?.focal_length,
-                      activeCard.photo.camera_info?.aperture,
-                      activeCard.photo.camera_info?.shutter_speed,
-                      activeCard.photo.camera_info?.iso ? `ISO ${activeCard.photo.camera_info.iso}` : null,
-                    ]
-                      .filter(Boolean)
-                      .join(" · ") || `${activeCard.photo.width}×${activeCard.photo.height}`}
-                  </strong>
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
+      {lightboxIdx !== null && cards[lightboxIdx] && (
+        <MobilePhotoViewer
+          cards={cards}
+          activeIndex={lightboxIdx}
+          onIndexChange={setLightboxIdx}
+          onClose={() => setLightboxIdx(null)}
+        />
       )}
     </div>
   );
