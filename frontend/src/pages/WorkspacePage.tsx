@@ -32,6 +32,7 @@ import type {
   GalleryCardItem,
   GradingParams,
   HealthResponse,
+  HistogramResponse,
   PhotoRecord,
   PresetCard,
   SidebarStats,
@@ -372,6 +373,90 @@ export const WorkspacePage: React.FC = () => {
   );
 
   const selectedPhoto = selectedCard?.photo || null;
+  const targetGradingEngine: EngineType =
+    selectedCard?.engine ?? selectedPhoto?.active_engine ?? "builtin";
+
+  const [histogramState, setHistogramState] = useState<{
+    data: HistogramResponse;
+    baselineParams: GradingParams | null;
+  } | null>(null);
+  const [draftParams, setDraftParams] = useState<GradingParams | null>(null);
+  const draftTimerRef = useRef<number | undefined>(undefined);
+  const lastDispatchTimeRef = useRef(0);
+  const pendingThrottleReqRef = useRef<{
+    photoId: string;
+    params: GradingParams;
+    engine: EngineType;
+  } | null>(null);
+  const inFlightApplyRef = useRef(false);
+  const queuedApplyRef = useRef<{ photoId: string; params: GradingParams; engine: EngineType } | null>(null);
+  const activeCardKeyRef = useRef<string | null>(null);
+  const selectedPhotoIdRef = useRef<string | null>(null);
+  selectedPhotoIdRef.current = selectedPhoto?.id ?? null;
+
+  useEffect(() => {
+    return () => {
+      if (draftTimerRef.current !== undefined) {
+        window.clearTimeout(draftTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (isMobileViewport || !selectedPhoto) {
+      setHistogramState(null);
+      return;
+    }
+    let cancelled = false;
+    const snapshotBaseline = selectedCard?.gradingJson ?? selectedPhoto?.grading_json ?? null;
+    api
+      .getHistogram(selectedPhoto.id, selectedCard?.engine ?? undefined)
+      .then((res) => {
+        if (!cancelled) {
+          setHistogramState({
+            data: res,
+            baselineParams: snapshotBaseline ? { ...snapshotBaseline } : null,
+          });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setHistogramState(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isMobileViewport,
+    selectedPhoto?.id,
+    selectedCard?.engine,
+    selectedCard?.updatedAt,
+    selectedPhoto?.updated_at,
+  ]);
+
+  useEffect(() => {
+    const cardKey = selectedCard?.key ?? null;
+    const cardChanged = cardKey !== activeCardKeyRef.current;
+    if (cardChanged) {
+      activeCardKeyRef.current = cardKey;
+      if (draftTimerRef.current !== undefined) {
+        window.clearTimeout(draftTimerRef.current);
+        draftTimerRef.current = undefined;
+      }
+      pendingThrottleReqRef.current = null;
+      pendingThrottleReqRef.current = null;
+    queuedApplyRef.current = null;
+    }
+
+    const hasLocalPending =
+      draftTimerRef.current !== undefined ||
+      pendingThrottleReqRef.current !== null ||
+      inFlightApplyRef.current ||
+      queuedApplyRef.current !== null;
+    if (cardChanged || !hasLocalPending) {
+      const srcParams = selectedCard?.gradingJson ?? selectedPhoto?.grading_json;
+      setDraftParams(srcParams ? { ...srcParams } : null);
+    }
+  }, [selectedPhoto?.id, selectedCard?.key, selectedCard?.updatedAt, selectedPhoto?.updated_at]);
 
   // 键盘快捷键：Space 按住看原图，左右键切换照片卡片
   useEffect(() => {
@@ -460,6 +545,12 @@ export const WorkspacePage: React.FC = () => {
     instruction?: string
   ) => {
     if (!selectedPhoto) return;
+    if (draftTimerRef.current !== undefined) {
+      window.clearTimeout(draftTimerRef.current);
+      draftTimerRef.current = undefined;
+    }
+    pendingThrottleReqRef.current = null;
+    queuedApplyRef.current = null;
     setIsGrading(true);
     if (engine === "agent_ps") {
       setPsRunning(true);
@@ -497,26 +588,89 @@ export const WorkspacePage: React.FC = () => {
     }
   };
 
-  const handleApplyCustomParams = async (params: GradingParams, engine: EngineType) => {
-    if (!selectedPhoto) return;
-    setIsGrading(true);
-    const t0 = performance.now();
-    try {
-      const res = await api.applyGrading(selectedPhoto.id, {
-        preset_id: params.preset_id,
-        engine: engine === "agent_ps" ? "builtin" : engine, // 滑杆微调实时走引擎 A 保证顺滑预览
-        custom_params: params,
-        recompute_ai_params: false,
-      });
-      setRenderElapsedMs(performance.now() - t0);
-      setPhotos((prev) => prev.map((p) => (p.id === res.photo.id ? res.photo : p)));
-      setSelectedCardKey(`${res.photo.id}:${res.engine_used}`);
-    } catch (err) {
-      pushToast("参数微调失败", String(err), "error");
-    } finally {
-      setIsGrading(false);
-    }
-  };
+  const runCustomApply = useCallback(
+    async (photoId: string, params: GradingParams, engine: EngineType) => {
+      if (inFlightApplyRef.current) {
+        queuedApplyRef.current = { photoId, params, engine };
+        return;
+      }
+      inFlightApplyRef.current = true;
+      setIsGrading(true);
+      const t0 = performance.now();
+      try {
+        const res = await api.applyGrading(photoId, {
+          preset_id: params.preset_id,
+          engine: engine === "agent_ps" ? "builtin" : engine, // 滑杆与直方图微调实时走引擎 A 保证顺滑预览
+          custom_params: params,
+          recompute_ai_params: false,
+        });
+        if (selectedPhotoIdRef.current === photoId) {
+          setRenderElapsedMs(performance.now() - t0);
+          setSelectedCardKey(`${res.photo.id}:${res.engine_used}`);
+        }
+        setPhotos((prev) => prev.map((p) => (p.id === res.photo.id ? res.photo : p)));
+      } catch (err) {
+        pushToast("参数微调失败", String(err), "error");
+      } finally {
+        inFlightApplyRef.current = false;
+        const nextQueued = queuedApplyRef.current;
+        if (nextQueued) {
+          queuedApplyRef.current = null;
+          void runCustomApply(nextQueued.photoId, nextQueued.params, nextQueued.engine);
+        } else {
+          setIsGrading(false);
+        }
+      }
+    },
+    [pushToast]
+  );
+
+  const handleDraftParamsChange = useCallback(
+    (next: GradingParams, options?: { commitImmediately?: boolean }) => {
+      if (!selectedPhoto) return;
+      const photoId = selectedPhoto.id;
+      const engine = targetGradingEngine;
+      setDraftParams(next);
+
+      if (options?.commitImmediately) {
+        if (draftTimerRef.current !== undefined) {
+          window.clearTimeout(draftTimerRef.current);
+          draftTimerRef.current = undefined;
+        }
+        pendingThrottleReqRef.current = null;
+        lastDispatchTimeRef.current = performance.now();
+        void runCustomApply(photoId, next, engine);
+        return;
+      }
+
+      const now = performance.now();
+      const elapsed = now - lastDispatchTimeRef.current;
+      if (!inFlightApplyRef.current && elapsed >= 80) {
+        if (draftTimerRef.current !== undefined) {
+          window.clearTimeout(draftTimerRef.current);
+          draftTimerRef.current = undefined;
+        }
+        pendingThrottleReqRef.current = null;
+        lastDispatchTimeRef.current = now;
+        void runCustomApply(photoId, next, engine);
+        return;
+      }
+
+      pendingThrottleReqRef.current = { photoId, params: next, engine };
+      if (draftTimerRef.current === undefined) {
+        const waitMs = Math.max(24, 80 - elapsed);
+        draftTimerRef.current = window.setTimeout(() => {
+          draftTimerRef.current = undefined;
+          const pending = pendingThrottleReqRef.current;
+          if (!pending) return;
+          pendingThrottleReqRef.current = null;
+          lastDispatchTimeRef.current = performance.now();
+          void runCustomApply(pending.photoId, pending.params, pending.engine);
+        }, waitMs);
+      }
+    },
+    [selectedPhoto, targetGradingEngine, runCustomApply]
+  );
 
   const handleDeleteRenderOnly = async (photoId: string, engine: EngineType) => {
     setIsDeleting(true);
@@ -697,8 +851,12 @@ export const WorkspacePage: React.FC = () => {
             <CompareView
               cards={galleryCards}
               selectedCard={selectedCard}
+              histogram={histogramState?.data ?? null}
+              histogramBaseline={histogramState?.baselineParams ?? null}
+              draftParams={draftParams}
               spacePeek={spacePeek}
               onSelectCard={(card) => setSelectedCardKey(card.key)}
+              onChangeParams={handleDraftParamsChange}
               onBackToGrid={() => setViewMode("masonry")}
               onSetSpacePeek={setSpacePeek}
             />
@@ -708,6 +866,7 @@ export const WorkspacePage: React.FC = () => {
             cards={galleryCards}
             presets={presets}
             selectedCardKey={selectedCard?.key || null}
+            draftParams={draftParams}
             viewMode={viewMode}
             engineFilter={engineFilter}
             batchMode={batchMode}
@@ -751,6 +910,9 @@ export const WorkspacePage: React.FC = () => {
         <InspectorPanel
           photo={selectedPhoto}
           activeCard={selectedCard}
+          histogram={histogramState?.data ?? null}
+          histogramBaseline={histogramState?.baselineParams ?? null}
+          draftParams={draftParams}
           categories={config?.categories || []}
           pendingFolderName={config?.pending_folder || "待确认"}
           presets={presets}
@@ -784,7 +946,7 @@ export const WorkspacePage: React.FC = () => {
             }
           }}
           onApplyPreset={handleApplyPreset}
-          onApplyCustomParams={handleApplyCustomParams}
+          onChangeParams={handleDraftParamsChange}
           onRunPsAgent={() =>
             selectedPhoto &&
             handleApplyPreset(selectedCard?.presetId ?? selectedPhoto.active_preset, "agent_ps", true, "jsx_hybrid")
@@ -814,9 +976,9 @@ export const WorkspacePage: React.FC = () => {
           }}
           onOverrideScreenshot={() => {
             if (!selectedPhoto) return;
-            handleApplyCustomParams(
-              { ...(selectedCard?.gradingJson ?? selectedPhoto.grading_json), skip_artistic_grading: false },
-              "builtin"
+            handleDraftParamsChange(
+              { ...(draftParams ?? selectedCard?.gradingJson ?? selectedPhoto.grading_json), skip_artistic_grading: false },
+              { commitImmediately: true }
             );
           }}
           onRequestDeleteCard={(card) => setDeleteModalCard(card)}

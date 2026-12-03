@@ -1,12 +1,18 @@
 import React, { useEffect, useRef, useState } from "react";
-import { api, getPhotoFileUrl } from "../services/api";
-import type { GalleryCardItem, HistogramResponse } from "../types/pixelflow";
+import { getPhotoFileUrl } from "../services/api";
+import type { GalleryCardItem, GradingParams, HistogramResponse } from "../types/pixelflow";
+import { InteractiveHistogram } from "./InteractiveHistogram";
+import { LiveGradedImage } from "./LiveGradedImage";
 
 interface CompareViewProps {
   cards: GalleryCardItem[];
   selectedCard: GalleryCardItem | null;
+  histogram: HistogramResponse | null;
+  histogramBaseline: GradingParams | null;
+  draftParams: GradingParams | null;
   spacePeek: boolean;
   onSelectCard: (card: GalleryCardItem) => void;
+  onChangeParams: (next: GradingParams, options?: { commitImmediately?: boolean }) => void;
   onBackToGrid: () => void;
   onSetSpacePeek: (val: boolean) => void;
 }
@@ -14,82 +20,20 @@ interface CompareViewProps {
 export const CompareView: React.FC<CompareViewProps> = ({
   cards,
   selectedCard,
+  histogram,
+  histogramBaseline,
+  draftParams,
   spacePeek,
   onSelectCard,
+  onChangeParams,
   onBackToGrid,
   onSetSpacePeek,
 }) => {
   const [splitPct, setSplitPct] = useState(50);
   const [isDraggingSplit, setIsDraggingSplit] = useState(false);
-  const [histogram, setHistogram] = useState<HistogramResponse | null>(null);
   const frameRef = useRef<HTMLDivElement>(null);
-  const histCanvasRef = useRef<HTMLCanvasElement>(null);
 
   const selectedPhoto = selectedCard?.photo ?? null;
-
-  useEffect(() => {
-    if (!selectedPhoto) {
-      setHistogram(null);
-      return;
-    }
-    let cancelled = false;
-    api
-      .getHistogram(selectedPhoto.id, selectedCard?.engine ?? undefined)
-      .then((res) => {
-        if (!cancelled) setHistogram(res);
-      })
-      .catch(() => {
-        if (!cancelled) setHistogram(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [selectedPhoto?.id, selectedCard?.engine, selectedCard?.updatedAt]);
-
-  useEffect(() => {
-    const canvas = histCanvasRef.current;
-    if (!canvas || !histogram) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-
-    const w = canvas.width;
-    const h = canvas.height;
-    ctx.clearRect(0, 0, w, h);
-    ctx.fillStyle = "rgba(8, 10, 14, 0.7)";
-    ctx.fillRect(0, 0, w, h);
-
-    const set = spacePeek ? histogram.original : histogram.render;
-    const maxVal = Math.max(
-      1,
-      ...set.r.slice(4, 252),
-      ...set.g.slice(4, 252),
-      ...set.b.slice(4, 252)
-    );
-
-    const drawChannel = (arr: number[], stroke: string, fill: string) => {
-      ctx.beginPath();
-      ctx.moveTo(0, h);
-      for (let i = 0; i < 256; i++) {
-        const x = (i / 255) * w;
-        const norm = Math.min(1, arr[i] / maxVal);
-        const y = h - norm * (h - 6);
-        ctx.lineTo(x, y);
-      }
-      ctx.lineTo(w, h);
-      ctx.closePath();
-      ctx.fillStyle = fill;
-      ctx.fill();
-      ctx.strokeStyle = stroke;
-      ctx.lineWidth = 1;
-      ctx.stroke();
-    };
-
-    ctx.globalCompositeOperation = "screen";
-    drawChannel(set.r, "rgba(239, 68, 68, 0.85)", "rgba(239, 68, 68, 0.22)");
-    drawChannel(set.g, "rgba(34, 197, 94, 0.85)", "rgba(34, 197, 94, 0.22)");
-    drawChannel(set.b, "rgba(59, 130, 246, 0.85)", "rgba(59, 130, 246, 0.22)");
-    ctx.globalCompositeOperation = "source-over";
-  }, [histogram, spacePeek]);
 
   useEffect(() => {
     if (!isDraggingSplit) return;
@@ -112,15 +56,7 @@ export const CompareView: React.FC<CompareViewProps> = ({
   }, [isDraggingSplit]);
 
   const effectiveSplit = spacePeek ? 100 : splitPct;
-
-  const activeSet = histogram ? (spacePeek ? histogram.original : histogram.render) : null;
-  const totalPx = activeSet ? Math.max(1, activeSet.luma.reduce((a, b) => a + b, 0)) : 1;
-  const shadowClipPct = activeSet
-    ? ((activeSet.luma.slice(0, 8).reduce((a, b) => a + b, 0) / totalPx) * 100).toFixed(1)
-    : "0.0";
-  const hiClipPct = activeSet
-    ? ((activeSet.luma.slice(248).reduce((a, b) => a + b, 0) / totalPx) * 100).toFixed(1)
-    : "0.0";
+  const skipArtistic = Boolean(draftParams?.skip_artistic_grading);
 
   const frameAspect =
     selectedPhoto && selectedPhoto.height > 0 ? selectedPhoto.width / selectedPhoto.height : 1.5;
@@ -128,17 +64,18 @@ export const CompareView: React.FC<CompareViewProps> = ({
   return (
     <div className="compare-view active">
       <div className="compare-stage">
-        <div className="histogram-widget">
-          <div className="hist-header">
-            <span>{spacePeek ? "原图 RGB 直方图" : "成片 RGB 直方图"}</span>
-            <span style={{ fontFamily: "var(--font-mono)", color: "var(--text-muted)" }}>FR-402</span>
-          </div>
-          <canvas ref={histCanvasRef} width={194} height={68} />
-          <div className="hist-clip-stats">
-            <span>阴影溢出: {shadowClipPct}%</span>
-            <span>高光溢出: {hiClipPct}%</span>
-          </div>
-        </div>
+        {selectedPhoto && (
+          <InteractiveHistogram
+            variant="floating"
+            histogram={histogram}
+            baselineParams={histogramBaseline}
+            params={draftParams}
+            preferOriginal={spacePeek}
+            disabled={spacePeek || skipArtistic}
+            disabledReason={spacePeek ? "按住 Space 看原图（只读）" : skipArtistic ? "截图已锁定免调色" : undefined}
+            onChangeParams={onChangeParams}
+          />
+        )}
 
         {selectedPhoto ? (
           <div
@@ -159,21 +96,25 @@ export const CompareView: React.FC<CompareViewProps> = ({
               setSplitPct(pct);
             }}
           >
-            <img
-              className="compare-img"
-              src={
-                selectedCard?.render
-                  ? getPhotoFileUrl(
-                      selectedPhoto.id,
-                      "render",
-                      selectedCard.updatedAt,
-                      selectedCard.engine ?? undefined
-                    )
-                  : getPhotoFileUrl(selectedPhoto.id, "original_preview", selectedPhoto.id)
-              }
-              alt="调色成片"
-              draggable={false}
-            />
+            <div className="compare-render-layer">
+              <LiveGradedImage
+                className="compare-img"
+                src={
+                  selectedCard?.render
+                    ? getPhotoFileUrl(
+                        selectedPhoto.id,
+                        "render",
+                        selectedCard.updatedAt,
+                        selectedCard.engine ?? undefined
+                      )
+                    : getPhotoFileUrl(selectedPhoto.id, "original_preview", selectedPhoto.id)
+                }
+                alt="调色成片"
+                serverParams={selectedCard?.gradingJson ?? null}
+                draftParams={draftParams}
+                liveEnabled={Boolean(selectedCard?.render && !spacePeek && !skipArtistic)}
+              />
+            </div>
             <img
               className="compare-img compare-img-original"
               src={getPhotoFileUrl(selectedPhoto.id, "original_preview", selectedPhoto.id)}

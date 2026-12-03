@@ -1,6 +1,6 @@
 [package]
 name = "pixelflow-studio"
-version = "0.1.6"
+version = "0.1.7"
 description = "PixelFlow Studio Cross-Platform Shell"
 authors = ["PixelFlow Studio"]
 edition = "2021"

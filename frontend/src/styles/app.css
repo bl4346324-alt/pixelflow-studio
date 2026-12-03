@@ -675,6 +675,7 @@
       top: 8px;
       left: 8px;
       right: 8px;
+      z-index: 2;
       display: flex;
       justify-content: space-between;
       align-items: flex-start;
@@ -928,36 +929,207 @@
       display: block;
     }
 
-    /* Floating Histogram Overlay FR-402 */
+    /* Interactive Histogram (Photoshop / Camera Raw Style) */
+    .hist-card {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    .hist-inspector {
+      background: rgba(11, 14, 20, 0.72);
+      border: 1px solid var(--border-subtle);
+      border-radius: 9px;
+      padding: 8px 10px;
+    }
     .histogram-widget {
       position: absolute;
       top: 16px;
       right: 16px;
-      width: 214px;
-      background: rgba(14, 17, 23, 0.84);
-      backdrop-filter: blur(10px);
-      border: 1px solid rgba(255, 255, 255, 0.12);
-      border-radius: 9px;
+      width: 266px;
+      background: rgba(14, 17, 23, 0.88);
+      backdrop-filter: blur(12px);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 10px;
       padding: 8px 10px;
       z-index: 10;
-      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
     }
     .hist-header {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      font-size: 10.5px;
+      gap: 6px;
+      font-size: 11px;
       color: var(--text-secondary);
-      margin-bottom: 5px;
+      min-height: 20px;
+    }
+    .hist-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      font-weight: 600;
+    }
+    .hist-live-pill {
+      padding: 1px 6px;
+      border-radius: 99px;
+      background: rgba(59, 130, 246, 0.2);
+      border: 1px solid rgba(96, 165, 250, 0.4);
+      color: #93c5fd;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      white-space: nowrap;
+    }
+    .hist-header-actions {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+    .hist-mini-btn {
+      height: 19px;
+      padding: 0 6px;
+      border-radius: 5px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--text-secondary);
+      font-size: 10px;
+      cursor: pointer;
+    }
+    .hist-mini-btn:hover:not(:disabled) {
+      background: rgba(255, 255, 255, 0.14);
+      color: var(--text-primary);
+    }
+    .hist-mini-btn:disabled {
+      opacity: 0.35;
+      cursor: not-allowed;
+    }
+    .hist-channel-row {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 3px;
+      background: rgba(255, 255, 255, 0.04);
+      padding: 2px;
+      border-radius: 6px;
+      border: 1px solid rgba(255, 255, 255, 0.06);
+    }
+    .hist-ch-btn {
+      height: 18px;
+      border: none;
+      border-radius: 4px;
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 10px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .hist-ch-btn.active {
+      background: rgba(59, 130, 246, 0.28);
+      color: #e2e8f0;
+    }
+    .hist-canvas-wrap {
+      position: relative;
+      width: 100%;
+      border-radius: 6px;
+      overflow: hidden;
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      background: #080b11;
+    }
+    .hist-canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      touch-action: none;
+    }
+    .hist-canvas.editable {
+      cursor: ew-resize;
+    }
+    .hist-clip-tri {
+      position: absolute;
+      top: 3px;
+      font-size: 9px;
+      line-height: 1;
+      color: rgba(148, 163, 184, 0.32);
+      pointer-events: auto;
+      user-select: none;
+    }
+    .hist-clip-tri.left { left: 5px; }
+    .hist-clip-tri.right { right: 5px; }
+    .hist-clip-tri.left.warn {
+      color: #38bdf8;
+      text-shadow: 0 0 8px rgba(56, 189, 248, 0.7);
+    }
+    .hist-clip-tri.right.warn {
+      color: #f87171;
+      text-shadow: 0 0 8px rgba(248, 113, 113, 0.7);
+    }
+    .hist-zone-strip {
+      display: flex;
+      gap: 2px;
+      width: 100%;
+    }
+    .hist-zone-chip {
+      position: relative;
+      height: 20px;
+      padding: 0;
+      border-radius: 4px;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      background: rgba(255, 255, 255, 0.04);
+      color: var(--text-muted);
+      font-size: 10px;
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      touch-action: none;
+      transition: background 0.12s, border-color 0.12s, color 0.12s;
+    }
+    .hist-zone-chip.editable {
+      cursor: ew-resize;
+    }
+    .hist-zone-chip.active {
+      background: rgba(59, 130, 246, 0.24);
+      border-color: rgba(96, 165, 250, 0.65);
+      color: #eff6ff;
+    }
+    .hist-zone-chip.changed::after {
+      content: "";
+      position: absolute;
+      bottom: 2px;
+      width: 4px;
+      height: 2px;
+      border-radius: 99px;
+      background: #60a5fa;
+    }
+    .hist-footer {
+      min-height: 15px;
+      font-size: 10px;
+      display: flex;
+      align-items: center;
+    }
+    .hist-tip-active {
+      color: #93c5fd;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .hist-tip-muted {
+      color: var(--text-muted);
     }
     .hist-clip-stats {
+      width: 100%;
       display: flex;
       justify-content: space-between;
+      align-items: center;
+      gap: 4px;
       font-size: 10px;
       color: var(--text-muted);
       font-family: var(--font-mono);
-      margin-top: 4px;
     }
+    .hist-clip-stats .warn-blue { color: #38bdf8; }
+    .hist-clip-stats .warn-red { color: #f87171; }
 
     .compare-controls-bar {
       height: 40px;
@@ -1539,6 +1711,24 @@
       height: 100%;
       object-fit: cover;
     }
+    .compare-render-layer {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      z-index: 1;
+    }
+    .live-grade-canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      pointer-events: none;
+      z-index: 1;
+    }
+    .uniform-grid .live-grade-canvas {
+      object-fit: cover;
+    }
     .compare-canvas-frame img.compare-img {
       display: block;
       width: 100%;
@@ -1552,6 +1742,7 @@
       width: 100%;
       height: 100%;
       pointer-events: none;
+      z-index: 3;
     }
     .filmstrip-item img {
       width: 100%;

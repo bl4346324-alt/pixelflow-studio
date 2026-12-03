@@ -34,9 +34,15 @@ def resolve_python() -> str:
     return sys.executable
 
 
-def wait_for_backend(url: str, timeout: float = 20.0) -> bool:
+def wait_for_backend(
+    url: str,
+    timeout: float = 20.0,
+    proc: subprocess.Popen[bytes] | None = None,
+) -> bool:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
+        if proc is not None and proc.poll() is not None:
+            return False
         try:
             with urllib.request.urlopen(url, timeout=1.0) as resp:
                 if resp.status == 200:
@@ -140,8 +146,18 @@ def main() -> int:
     signal.signal(signal.SIGTERM, cleanup)
 
     try:
-        if not wait_for_backend(f"http://127.0.0.1:{args.port}/api/health", timeout=25.0):
-            print("[dev] Backend failed to start within 25s.", file=sys.stderr)
+        if not wait_for_backend(
+            f"http://127.0.0.1:{args.port}/api/health",
+            timeout=25.0,
+            proc=backend_proc,
+        ):
+            if backend_proc.poll() is not None:
+                print(
+                    f"[dev] 后端未能启动（端口 {args.port} 可能已被正在运行的 PixelFlow Studio 占用了，请先退出桌面端或关闭占用的进程）。",
+                    file=sys.stderr,
+                )
+            else:
+                print("[dev] Backend failed to start within 25s.", file=sys.stderr)
             cleanup()
             return 1
 

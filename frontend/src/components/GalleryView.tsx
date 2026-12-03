@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { getPhotoFileUrl } from "../services/api";
-import type { GalleryCardItem, PresetCard } from "../types/pixelflow";
+import type { GalleryCardItem, GradingParams, PresetCard } from "../types/pixelflow";
+import { LiveGradedImage } from "./LiveGradedImage";
 
 export type ViewMode = "masonry" | "grid" | "compare";
 
@@ -8,6 +9,7 @@ interface GalleryViewProps {
   cards: GalleryCardItem[];
   presets: PresetCard[];
   selectedCardKey: string | null;
+  draftParams?: GradingParams | null;
   viewMode: ViewMode;
   engineFilter: string;
   batchMode: boolean;
@@ -31,6 +33,7 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
   cards,
   presets,
   selectedCardKey,
+  draftParams = null,
   viewMode,
   engineFilter,
   batchMode,
@@ -180,13 +183,25 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                   onDoubleClick={() => onDoubleClickCard(card)}
                 >
                   <div className="photo-thumb-wrap">
-                    <img
-                      className="photo-thumb-img"
-                      src={imgUrl}
-                      alt={filename}
-                      loading="lazy"
-                      draggable={false}
-                    />
+                    {isSelected && card.render && !card.gradingJson?.skip_artistic_grading ? (
+                      <LiveGradedImage
+                        className="photo-thumb-img"
+                        src={imgUrl}
+                        alt={filename}
+                        loading="lazy"
+                        serverParams={card.gradingJson}
+                        draftParams={draftParams}
+                        liveEnabled
+                      />
+                    ) : (
+                      <img
+                        className="photo-thumb-img"
+                        src={imgUrl}
+                        alt={filename}
+                        loading="lazy"
+                        draggable={false}
+                      />
+                    )}
                     <div className="card-badges-top">
                       <div className="badge-group">
                         <span className={`mini-badge ${isRaw ? "raw" : ""}`}>{fmt}</span>

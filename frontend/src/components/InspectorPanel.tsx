@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { getPresetPreviewUrl } from "../services/api";
 import type {
   AgentPublicConfig,
@@ -8,14 +8,19 @@ import type {
   EnvCheckReport,
   GalleryCardItem,
   GradingParams,
+  HistogramResponse,
   PhotoRecord,
   PresetCard,
   UpdateMetadataPayload,
 } from "../types/pixelflow";
+import { InteractiveHistogram } from "./InteractiveHistogram";
 
 interface InspectorPanelProps {
   photo: PhotoRecord | null;
   activeCard: GalleryCardItem | null;
+  histogram: HistogramResponse | null;
+  histogramBaseline: GradingParams | null;
+  draftParams: GradingParams | null;
   categories: CategoryRule[];
   pendingFolderName: string;
   presets: PresetCard[];
@@ -31,7 +36,7 @@ interface InspectorPanelProps {
   onUpdateMetadata: (photoId: string, payload: UpdateMetadataPayload) => Promise<void>;
   onReparseExif: (photoId: string) => Promise<void>;
   onApplyPreset: (presetId: string, engine: EngineType, recomputeAi: boolean) => void;
-  onApplyCustomParams: (params: GradingParams, engine: EngineType) => void;
+  onChangeParams: (next: GradingParams, options?: { commitImmediately?: boolean }) => void;
   onRunPsAgent: () => void;
   onRunDesktopGuiAgent: (instruction: string) => void;
   onOpenPsd: (photoId: string) => void;
@@ -43,7 +48,16 @@ interface InspectorPanelProps {
 interface SliderSpec {
   key: keyof Pick<
     GradingParams,
-    "exposure" | "contrast" | "highlights" | "shadows" | "temperature" | "vibrance" | "clarity" | "grain"
+    | "exposure"
+    | "contrast"
+    | "highlights"
+    | "shadows"
+    | "whites"
+    | "blacks"
+    | "temperature"
+    | "vibrance"
+    | "clarity"
+    | "grain"
   >;
   label: string;
   min: number;
@@ -57,6 +71,8 @@ const SLIDERS: SliderSpec[] = [
   { key: "contrast", label: "对比度 (Contrast)", min: -50, max: 50, step: 1, fmt: (v) => `${v > 0 ? "+" : ""}${Math.round(v)}` },
   { key: "highlights", label: "高光 (Highlights)", min: -100, max: 100, step: 1, fmt: (v) => `${v > 0 ? "+" : ""}${Math.round(v)}` },
   { key: "shadows", label: "阴影 (Shadows)", min: -100, max: 100, step: 1, fmt: (v) => `${v > 0 ? "+" : ""}${Math.round(v)}` },
+  { key: "whites", label: "白色 (Whites)", min: -100, max: 100, step: 1, fmt: (v) => `${v > 0 ? "+" : ""}${Math.round(v)}` },
+  { key: "blacks", label: "黑色 (Blacks)", min: -100, max: 100, step: 1, fmt: (v) => `${v > 0 ? "+" : ""}${Math.round(v)}` },
   { key: "temperature", label: "色温 (Temp)", min: -50, max: 50, step: 1, fmt: (v) => `${v > 0 ? "+" : ""}${Math.round(v)}` },
   { key: "vibrance", label: "自然饱和度 (Vibrance)", min: -50, max: 50, step: 1, fmt: (v) => `${v > 0 ? "+" : ""}${Math.round(v)}` },
   { key: "clarity", label: "清晰度 (Clarity)", min: -30, max: 50, step: 1, fmt: (v) => `${v > 0 ? "+" : ""}${Math.round(v)}` },
@@ -66,6 +82,9 @@ const SLIDERS: SliderSpec[] = [
 export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   photo,
   activeCard,
+  histogram,
+  histogramBaseline,
+  draftParams: externalDraftParams,
   categories,
   pendingFolderName,
   presets,
@@ -81,7 +100,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onUpdateMetadata,
   onReparseExif,
   onApplyPreset,
-  onApplyCustomParams,
+  onChangeParams,
   onRunPsAgent,
   onRunDesktopGuiAgent,
   onOpenPsd,
@@ -89,7 +108,6 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onOverrideScreenshot,
   onRequestDeleteCard,
 }) => {
-  const [draftParams, setDraftParams] = useState<GradingParams | null>(null);
   const [aiAdaptEnabled, setAiAdaptEnabled] = useState(true);
   const [editingExif, setEditingExif] = useState(false);
   const [savingExif, setSavingExif] = useState(false);
@@ -105,12 +123,6 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     focal_length_35mm: "",
     exif_taken_at: "",
   });
-  const debounceRef = useRef<number | undefined>(undefined);
-
-  useEffect(() => {
-    const srcParams = activeCard?.gradingJson ?? photo?.grading_json;
-    setDraftParams(srcParams ? { ...srcParams } : null);
-  }, [photo?.id, activeCard?.key, activeCard?.updatedAt, photo?.updated_at]);
 
   useEffect(() => {
     if (!photo) return;
@@ -129,11 +141,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     setEditingExif(false);
   }, [photo?.id]);
 
-  useEffect(() => {
-    return () => {
-      if (debounceRef.current) window.clearTimeout(debounceRef.current);
-    };
-  }, []);
+  const draftParams = externalDraftParams ?? activeCard?.gradingJson ?? photo?.grading_json ?? null;
 
   if (!photo || !draftParams) {
     return (
@@ -159,17 +167,26 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
       : activeCard?.psdPath ?? photo.psd_path;
 
   const scheduleSliderCommit = (next: GradingParams) => {
-    setDraftParams(next);
-    if (debounceRef.current) window.clearTimeout(debounceRef.current);
-    debounceRef.current = window.setTimeout(() => {
-      onApplyCustomParams(next, targetEngine);
-    }, 160);
+    onChangeParams(next);
   };
 
   const lutPct = Math.round((draftParams.lut_intensity ?? 0.65) * 100);
 
   return (
     <aside className="inspector">
+      {/* 0. PS 风格交互式直方图（与下方微调滑块与对比精修浮窗实时同步） */}
+      <div className="insp-section" style={{ paddingTop: "10px", paddingBottom: "10px" }}>
+        <InteractiveHistogram
+          variant="inspector"
+          histogram={histogram}
+          baselineParams={histogramBaseline}
+          params={draftParams}
+          disabled={skipArtistic}
+          disabledReason={skipArtistic ? "截图/文档已启用免调色隔离" : undefined}
+          onChangeParams={onChangeParams}
+        />
+      </div>
+
       {/* 1. Photo Info & Category Correction */}
       <div className="insp-section">
         <div className="photo-meta-head">
