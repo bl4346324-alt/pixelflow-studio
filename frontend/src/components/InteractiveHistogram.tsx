@@ -131,7 +131,6 @@ export interface InteractiveHistogramProps {
   preferOriginal?: boolean;
   disabled?: boolean;
   disabledReason?: string;
-  variant?: "floating" | "inspector";
   onChangeParams: (next: GradingParams, options?: { commitImmediately?: boolean }) => void;
 }
 
@@ -147,16 +146,14 @@ export const InteractiveHistogram: React.FC<InteractiveHistogramProps> = ({
   preferOriginal = false,
   disabled = false,
   disabledReason,
-  variant = "inspector",
   onChangeParams,
 }) => {
   const [channelMode, setChannelMode] = useState<HistogramChannelMode>("rgb");
-  const [collapsed, setCollapsed] = useState(false);
   const [hoveredZone, setHoveredZone] = useState<HistogramToneKey | null>(null);
   const [draggingZone, setDraggingZone] = useState<HistogramToneKey | null>(null);
   const [canvasSize, setCanvasSize] = useState<{ w: number; h: number }>({
-    w: variant === "floating" ? 248 : 292,
-    h: variant === "floating" ? 76 : 74,
+    w: 292,
+    h: 74,
   });
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -203,10 +200,9 @@ export const InteractiveHistogram: React.FC<InteractiveHistogramProps> = ({
     });
     obs.observe(el);
     return () => obs.disconnect();
-  }, [collapsed]);
+  }, []);
 
   useEffect(() => {
-    if (collapsed) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
@@ -308,7 +304,7 @@ export const InteractiveHistogram: React.FC<InteractiveHistogramProps> = ({
     }
 
     ctx.restore();
-  }, [activeSet, activeZone, canvasSize, channelMode, collapsed, draggingZone, preferOriginal]);
+  }, [activeSet, activeZone, canvasSize, channelMode, draggingZone, preferOriginal]);
 
   const startZoneDrag = useCallback(
     (e: React.PointerEvent<HTMLElement>, zone: ToneZoneSpec) => {
@@ -417,7 +413,7 @@ export const InteractiveHistogram: React.FC<InteractiveHistogramProps> = ({
     activeZone && params ? activeZone.format(Number(params[activeZone.key] ?? 0)) : null;
 
   return (
-    <div className={`hist-card ${variant === "floating" ? "histogram-widget" : "hist-inspector"}`}>
+    <div className="hist-card hist-inspector">
       <div className="hist-header">
         <div className="hist-title-wrap">
           <span>{titleText}</span>
@@ -428,7 +424,7 @@ export const InteractiveHistogram: React.FC<InteractiveHistogramProps> = ({
           )}
         </div>
         <div className="hist-header-actions">
-          {!collapsed && !preferOriginal && canEdit && (
+          {!preferOriginal && canEdit && (
             <button
               type="button"
               className="hist-mini-btn"
@@ -439,22 +435,10 @@ export const InteractiveHistogram: React.FC<InteractiveHistogramProps> = ({
               归零
             </button>
           )}
-          {variant === "floating" && (
-            <button
-              type="button"
-              className="hist-mini-btn"
-              onClick={() => setCollapsed((v) => !v)}
-              title={collapsed ? "展开直方图调色" : "收起直方图"}
-            >
-              {collapsed ? "展开" : "收起"}
-            </button>
-          )}
         </div>
       </div>
 
-      {!collapsed && (
-        <>
-          <div className="hist-channel-row" role="tablist" aria-label="直方图色彩通道">
+      <div className="hist-channel-row" role="tablist" aria-label="直方图色彩通道">
             {CHANNEL_OPTIONS.map((opt) => (
               <button
                 key={opt.key}
@@ -467,11 +451,11 @@ export const InteractiveHistogram: React.FC<InteractiveHistogramProps> = ({
             ))}
           </div>
 
-          <div
-            ref={wrapRef}
-            className="hist-canvas-wrap"
-            style={{ height: variant === "floating" ? "76px" : "74px" }}
-          >
+      <div
+        ref={wrapRef}
+        className="hist-canvas-wrap"
+        style={{ height: "74px" }}
+      >
             <canvas
               ref={canvasRef}
               className={`hist-canvas ${canEdit ? "editable" : ""}`}
@@ -571,8 +555,6 @@ export const InteractiveHistogram: React.FC<InteractiveHistogramProps> = ({
               </div>
             )}
           </div>
-        </>
-      )}
     </div>
   );
 };

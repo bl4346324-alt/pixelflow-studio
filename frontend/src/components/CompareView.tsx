@@ -1,18 +1,14 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { getPhotoFileUrl } from "../services/api";
-import type { GalleryCardItem, GradingParams, HistogramResponse } from "../types/pixelflow";
-import { InteractiveHistogram } from "./InteractiveHistogram";
+import type { GalleryCardItem, GradingParams } from "../types/pixelflow";
 import { LiveGradedImage } from "./LiveGradedImage";
 
 interface CompareViewProps {
   cards: GalleryCardItem[];
   selectedCard: GalleryCardItem | null;
-  histogram: HistogramResponse | null;
-  histogramBaseline: GradingParams | null;
   draftParams: GradingParams | null;
   spacePeek: boolean;
   onSelectCard: (card: GalleryCardItem) => void;
-  onChangeParams: (next: GradingParams, options?: { commitImmediately?: boolean }) => void;
   onBackToGrid: () => void;
   onSetSpacePeek: (val: boolean) => void;
 }
@@ -20,20 +16,42 @@ interface CompareViewProps {
 export const CompareView: React.FC<CompareViewProps> = ({
   cards,
   selectedCard,
-  histogram,
-  histogramBaseline,
   draftParams,
   spacePeek,
   onSelectCard,
-  onChangeParams,
   onBackToGrid,
   onSetSpacePeek,
 }) => {
   const [splitPct, setSplitPct] = useState(50);
   const [isDraggingSplit, setIsDraggingSplit] = useState(false);
+  const [stageSize, setStageSize] = useState<{ w: number; h: number } | null>(null);
+  const [naturalAspect, setNaturalAspect] = useState<number | null>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
   const frameRef = useRef<HTMLDivElement>(null);
 
   const selectedPhoto = selectedCard?.photo ?? null;
+
+  useEffect(() => {
+    setNaturalAspect(null);
+  }, [selectedPhoto?.id]);
+
+  useLayoutEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      setStageSize({ w: rect.width, h: rect.height });
+    }
+    if (typeof ResizeObserver === "undefined") return;
+    const obs = new ResizeObserver((entries) => {
+      const r = entries[0]?.contentRect;
+      if (r && r.width > 0 && r.height > 0) {
+        setStageSize({ w: r.width, h: r.height });
+      }
+    });
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, []);
 
   useEffect(() => {
     if (!isDraggingSplit) return;
@@ -58,37 +76,42 @@ export const CompareView: React.FC<CompareViewProps> = ({
   const effectiveSplit = spacePeek ? 100 : splitPct;
   const skipArtistic = Boolean(draftParams?.skip_artistic_grading);
 
-  const frameAspect =
+  const dbAspect =
     selectedPhoto && selectedPhoto.height > 0 ? selectedPhoto.width / selectedPhoto.height : 1.5;
+  const frameAspect = naturalAspect ?? dbAspect;
+
+  // 在舞台可用区域内按真实像素比例精确适配，确保原图 / 成片 / WebGL 画布零留白严格对齐
+  const frameStyle: React.CSSProperties = stageSize
+    ? (() => {
+        const maxW = Math.min(860, Math.max(160, stageSize.w - 40));
+        const maxH = Math.max(160, stageSize.h - 40);
+        let boxW = maxW;
+        let boxH = boxW / frameAspect;
+        if (boxH > maxH) {
+          boxH = maxH;
+          boxW = boxH * frameAspect;
+        }
+        return {
+          width: `${Math.round(boxW)}px`,
+          height: `${Math.round(boxH)}px`,
+          touchAction: "none",
+        };
+      })()
+    : {
+        aspectRatio: String(frameAspect),
+        maxWidth: "min(860px, 100%)",
+        maxHeight: "100%",
+        touchAction: "none",
+      };
 
   return (
     <div className="compare-view active">
-      <div className="compare-stage">
-        {selectedPhoto && (
-          <InteractiveHistogram
-            variant="floating"
-            histogram={histogram}
-            baselineParams={histogramBaseline}
-            params={draftParams}
-            preferOriginal={spacePeek}
-            disabled={spacePeek || skipArtistic}
-            disabledReason={spacePeek ? "按住 Space 看原图（只读）" : skipArtistic ? "截图已锁定免调色" : undefined}
-            onChangeParams={onChangeParams}
-          />
-        )}
-
+      <div ref={stageRef} className="compare-stage">
         {selectedPhoto ? (
           <div
             ref={frameRef}
             className="compare-canvas-frame"
-            style={{
-              aspectRatio: String(frameAspect),
-              maxWidth: "100%",
-              maxHeight: "100%",
-              width: frameAspect >= 1 ? "min(860px, 100%)" : "auto",
-              height: frameAspect < 1 ? "min(620px, 100%)" : "auto",
-              touchAction: "none",
-            }}
+            style={frameStyle}
             onPointerDown={(e) => {
               setIsDraggingSplit(true);
               const rect = e.currentTarget.getBoundingClientRect();
@@ -121,6 +144,12 @@ export const CompareView: React.FC<CompareViewProps> = ({
               alt="无损原图"
               draggable={false}
               style={{ clipPath: `inset(0 ${100 - effectiveSplit}% 0 0)` }}
+              onLoad={(e) => {
+                const { naturalWidth, naturalHeight } = e.currentTarget;
+                if (naturalWidth > 0 && naturalHeight > 0) {
+                  setNaturalAspect(naturalWidth / naturalHeight);
+                }
+              }}
             />
 
             {!spacePeek && (

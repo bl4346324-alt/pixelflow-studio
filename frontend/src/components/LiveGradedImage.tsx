@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { GradingParams } from "../types/pixelflow";
 import { evaluateDeltaToneTransfer } from "../utils/histogramProjection";
 
@@ -311,6 +311,7 @@ export const LiveGradedImage: React.FC<LiveGradedImageProps> = ({
     baseline: GradingParams | null;
   } | null>(null);
 
+  const imgRef = useRef<HTMLImageElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const pipelineRef = useRef<RenderPipeline | null>(null);
   const loadedStateRef = useRef<{
@@ -519,9 +520,22 @@ export const LiveGradedImage: React.FC<LiveGradedImageProps> = ({
     return { filter: `brightness(${b.toFixed(3)}) contrast(${c.toFixed(3)})` };
   }, [activeDelta.dContrast, activeDelta.dExp, activeDelta.hasDelta, liveEnabled, sameLoadedPhoto]);
 
+  useLayoutEffect(() => {
+    const imgEl = imgRef.current;
+    if (
+      imgEl &&
+      imgEl.complete &&
+      imgEl.naturalWidth > 0 &&
+      imgEl.getAttribute("src") === displayedSrc
+    ) {
+      setImgElementLoadedSrc(displayedSrc);
+    }
+  }, [displayedSrc]);
+
   return (
     <>
       <img
+        ref={imgRef}
         className={className}
         src={displayedSrc}
         alt={alt}

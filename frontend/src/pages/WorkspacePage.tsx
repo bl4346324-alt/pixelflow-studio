@@ -851,12 +851,9 @@ export const WorkspacePage: React.FC = () => {
             <CompareView
               cards={galleryCards}
               selectedCard={selectedCard}
-              histogram={histogramState?.data ?? null}
-              histogramBaseline={histogramState?.baselineParams ?? null}
               draftParams={draftParams}
               spacePeek={spacePeek}
               onSelectCard={(card) => setSelectedCardKey(card.key)}
-              onChangeParams={handleDraftParamsChange}
               onBackToGrid={() => setViewMode("masonry")}
               onSetSpacePeek={setSpacePeek}
             />
@@ -913,6 +910,7 @@ export const WorkspacePage: React.FC = () => {
           histogram={histogramState?.data ?? null}
           histogramBaseline={histogramState?.baselineParams ?? null}
           draftParams={draftParams}
+          spacePeek={viewMode === "compare" && spacePeek}
           categories={config?.categories || []}
           pendingFolderName={config?.pending_folder || "待确认"}
           presets={presets}

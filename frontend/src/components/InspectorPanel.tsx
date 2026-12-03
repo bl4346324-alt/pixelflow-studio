@@ -21,6 +21,7 @@ interface InspectorPanelProps {
   histogram: HistogramResponse | null;
   histogramBaseline: GradingParams | null;
   draftParams: GradingParams | null;
+  spacePeek?: boolean;
   categories: CategoryRule[];
   pendingFolderName: string;
   presets: PresetCard[];
@@ -85,6 +86,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   histogram,
   histogramBaseline,
   draftParams: externalDraftParams,
+  spacePeek = false,
   categories,
   pendingFolderName,
   presets,
@@ -177,12 +179,18 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
       {/* 0. PS 风格交互式直方图（与下方微调滑块与对比精修浮窗实时同步） */}
       <div className="insp-section" style={{ paddingTop: "10px", paddingBottom: "10px" }}>
         <InteractiveHistogram
-          variant="inspector"
           histogram={histogram}
           baselineParams={histogramBaseline}
           params={draftParams}
-          disabled={skipArtistic}
-          disabledReason={skipArtistic ? "截图/文档已启用免调色隔离" : undefined}
+          preferOriginal={spacePeek}
+          disabled={skipArtistic || spacePeek}
+          disabledReason={
+            spacePeek
+              ? "按住 Space 看原图（只读）"
+              : skipArtistic
+                ? "截图/文档已启用免调色隔离"
+                : undefined
+          }
           onChangeParams={onChangeParams}
         />
       </div>
