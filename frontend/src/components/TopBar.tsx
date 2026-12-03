@@ -80,10 +80,7 @@ export const TopBar: React.FC<TopBarProps> = ({
       <div className="topbar-left">
         <div className="brand" title="PixelFlow Studio">
           <div className="brand-icon">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="2.2">
-              <circle cx="12" cy="12" r="9" />
-              <path d="M12 3v6l5.2 3M21 12h-6l-3 5.2M12 21v-6l-5.2-3M3 12h6l3-5.2" />
-            </svg>
+            <img src="/icon.png" alt="PixelFlow Studio" className="brand-icon-img" />
           </div>
           {!isTauriDesktop && <span>PixelFlow Studio</span>}
         </div>

@@ -1,7 +1,7 @@
 {
   "default": "app-icon.png",
-  "bg_color": "#0f172a",
+  "bg_color": "#060b18",
   "android_fg": "app-icon-fg.png",
   "android_bg": "app-icon-bg.png",
-  "android_fg_scale": 82
+  "android_fg_scale": 88
 }
