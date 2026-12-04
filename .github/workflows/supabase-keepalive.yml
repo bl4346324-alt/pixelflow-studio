@@ -1,0 +1,49 @@
+name: Supabase Keep-Alive
+
+on:
+  schedule:
+    # 每 4 天在 UTC 03:00 (北京时间 11:00) 执行一次，防止免费版 7 天不活跃自动休眠
+    - cron: "0 3 */4 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  keepalive:
+    name: Ping Supabase Health & PostgREST
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Supabase Auth & Database
+        env:
+          SUPABASE_URL_SECRET: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_URL_VAR: ${{ vars.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
+        run: |
+          URL="${SUPABASE_URL_SECRET:-${SUPABASE_URL_VAR:-https://prjkxtuwvqdadvijqkwd.supabase.co}}"
+          URL="${URL%/}"
+
+          if [ -z "$SUPABASE_KEY" ]; then
+            echo "::warning::未配置 GitHub Secret SUPABASE_PUBLISHABLE_KEY；Supabase 网关会对无 apikey 的请求返回 401。请在仓库 Settings -> Secrets and variables -> Actions 中添加 SUPABASE_PUBLISHABLE_KEY（填入你的 sb_publishable_xxx）。"
+            exit 0
+          fi
+
+          # 1) Auth 健康检查
+          auth_code="$(curl -sS -o /dev/null -w "%{http_code}" \
+            -H "apikey: ${SUPABASE_KEY}" \
+            "${URL}/auth/v1/health")"
+          echo "GET /auth/v1/health -> HTTP ${auth_code}"
+          if [ "${auth_code}" -lt 200 ] || [ "${auth_code}" -ge 300 ]; then
+            echo "::error::Supabase Auth 健康检查失败: HTTP ${auth_code}"
+            exit 1
+          fi
+
+          # 2) 轻量查询 PostgREST profiles 表（不传 Authorization Bearer，避免 sb_publishable_* 被当成 JWT）
+          rest_code="$(curl -sS -o /dev/null -w "%{http_code}" \
+            -H "apikey: ${SUPABASE_KEY}" \
+            "${URL}/rest/v1/profiles?select=id&limit=1")"
+          echo "GET /rest/v1/profiles -> HTTP ${rest_code}"
+          if [ "${rest_code}" -lt 200 ] || [ "${rest_code}" -ge 300 ]; then
+            echo "::error::Supabase PostgREST 探活失败: HTTP ${rest_code}"
+            exit 1
+          fi
