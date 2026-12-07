@@ -19,6 +19,7 @@ from app.core import (
     get_category_rule,
     load_config,
 )
+from app.culling import analyze_photo_quality
 
 from .metadata import extract_photo_metadata, generate_webp_thumbnail, is_supported_image, load_image_rgb
 
@@ -232,6 +233,14 @@ class IngestionPipeline:
         skip_artistic = rule.skip_artistic_grading if rule else False
         is_hidden = rule.hide_from_timeline if rule else False
 
+        # 5.5 V3 AI 废片初筛（清晰度 + 曝光诊断 + 持久化人脸/关键点坐标）
+        quality = analyze_photo_quality(
+            rgb_preview,
+            cls_out.faces,
+            blur_threshold=self.config.blur_threshold,
+            skip_artistic_grading=(skip_artistic or is_hidden),
+        )
+
         render_abs = self.paths.renders_dir / f"{photo_id}_builtin.jpg"
         self.paths.ensure_not_original(render_abs, archived_path)
 
@@ -273,6 +282,12 @@ class IngestionPipeline:
                 "width": width,
                 "height": height,
                 "file_size": meta.file_size,
+                "cull_score": quality.cull_score,
+                "sharpness_score": quality.sharpness_score,
+                "eye_status": quality.eye_status,
+                "exposure_status": quality.exposure_status,
+                "reject_reasons": quality.reject_reasons,
+                "faces_json": cls_out.faces or [],
             }
         )
         self._emit("photo.ingested", {"photo": record})

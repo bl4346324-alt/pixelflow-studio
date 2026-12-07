@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import QRCode from "qrcode";
 import {
   api,
   getApiBase,
@@ -6,6 +7,7 @@ import {
   setStoredServerUrl,
   testServerConnection,
 } from "../services/api";
+import { buildMobilePairingUrl, formatCountdown } from "../utils/pairing";
 import type {
   AgentConfigUpdatePayload,
   AgentProvider,
@@ -16,6 +18,8 @@ import type {
   EnvCheckReport,
   GalleryCardItem,
   HealthResponse,
+  LanDeviceSession,
+  LanPairingCreateResponse,
   PhotoRecord,
   PresetCard,
   ProtocolResponse,
@@ -967,28 +971,125 @@ export const ServerConnectionModal: React.FC<{
 }> = ({ open, health = null, isMobile = false, onClose, onConnected }) => {
   const [urlInput, setUrlInput] = useState("");
   const [testing, setTesting] = useState(false);
-  const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
+  const [copiedText, setCopiedText] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<{ ok: boolean; msg: string } | null>(null);
+
+  // Desktop Phase 4 LAN QR pairing & device management state
+  const [pairing, setPairing] = useState<LanPairingCreateResponse | null>(null);
+  const [pairingLoading, setPairingLoading] = useState(false);
+  const [pairingError, setPairingError] = useState<string | null>(null);
+  const [selectedLanUrl, setSelectedLanUrl] = useState("");
+  const [qrDataUrl, setQrDataUrl] = useState<string>("");
+  const [countdownSec, setCountdownSec] = useState<number>(0);
+  const [devices, setDevices] = useState<LanDeviceSession[]>([]);
+  const [revokingId, setRevokingId] = useState<string | null>(null);
+
+  const loadDesktopPairingAndDevices = useCallback(async (createNewCode: boolean) => {
+    if (isMobile) return;
+    if (createNewCode) {
+      setPairingLoading(true);
+      setPairingError(null);
+      try {
+        const res = await api.createLanPairing();
+        setPairing(res);
+        setCountdownSec(res.expires_in_seconds);
+        setSelectedLanUrl((prev) => {
+          const urls = res.lan_urls || [];
+          if (prev && urls.includes(prev)) return prev;
+          return urls[0] || getApiBase() || "";
+        });
+      } catch (err) {
+        setPairingError(String(err));
+      } finally {
+        setPairingLoading(false);
+      }
+    }
+    try {
+      const devRes = await api.listLanDevices();
+      setDevices(devRes.devices || []);
+    } catch {
+      // ignore if user is on pre-login desktop gate
+    }
+  }, [isMobile]);
 
   useEffect(() => {
     if (!open) return;
     setUrlInput(getConfiguredServerUrl() || getApiBase() || "");
     setTestResult(null);
-    setCopiedUrl(null);
-  }, [open]);
+    setCopiedText(null);
+    if (!isMobile) {
+      void loadDesktopPairingAndDevices(true);
+    }
+  }, [open, isMobile, loadDesktopPairingAndDevices]);
+
+  // Live 1s countdown & periodic authorized device refresh while modal is open
+  useEffect(() => {
+    if (!open || isMobile) return;
+    const tick = window.setInterval(() => {
+      if (pairing?.expires_at) {
+        const rem = Math.max(0, Math.floor((new Date(pairing.expires_at).getTime() - Date.now()) / 1000));
+        setCountdownSec(rem);
+      }
+    }, 1000);
+    const poll = window.setInterval(() => {
+      void loadDesktopPairingAndDevices(false);
+    }, 5000);
+    return () => {
+      window.clearInterval(tick);
+      window.clearInterval(poll);
+    };
+  }, [open, isMobile, pairing?.expires_at, loadDesktopPairingAndDevices]);
+
+  const lanUrls = useMemo(() => {
+    const merged = [...(pairing?.lan_urls || []), ...(health?.lan_urls || [])];
+    return Array.from(new Set(merged.filter(Boolean)));
+  }, [pairing?.lan_urls, health?.lan_urls]);
+
+  const effectiveQrUrl = useMemo(() => {
+    if (!pairing?.qr_token) return "";
+    const hostUrl = selectedLanUrl || lanUrls[0] || getApiBase() || window.location.origin;
+    return buildMobilePairingUrl({
+      lanUrl: hostUrl,
+      qrToken: pairing.qr_token,
+    });
+  }, [pairing?.qr_token, selectedLanUrl, lanUrls]);
+
+  useEffect(() => {
+    let active = true;
+    if (!effectiveQrUrl || !open || isMobile) {
+      setQrDataUrl("");
+      return;
+    }
+    void QRCode.toDataURL(effectiveQrUrl, {
+      width: 176,
+      margin: 1,
+      errorCorrectionLevel: "M",
+      color: { dark: "#0f172a", light: "#ffffff" },
+    })
+      .then((url) => {
+        if (active) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (active) setQrDataUrl("");
+      });
+    return () => {
+      active = false;
+    };
+  }, [effectiveQrUrl, open, isMobile]);
 
   if (!open) return null;
 
   const activeBase = getConfiguredServerUrl() || getApiBase() || "同源服务（桌面/Vite 代理）";
-  const lanUrls = health?.lan_urls || [];
+  const activeDevices = devices.filter((d) => !d.revoked_at);
+  const spacedOtp = pairing?.code ? `${pairing.code.slice(0, 3)} ${pairing.code.slice(3)}` : "------";
 
-  const handleCopyLanUrl = async (url: string) => {
+  const copyString = async (text: string) => {
     try {
       if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(url);
+        await navigator.clipboard.writeText(text);
       } else {
         const el = document.createElement("textarea");
-        el.value = url;
+        el.value = text;
         el.style.position = "fixed";
         el.style.opacity = "0";
         document.body.appendChild(el);
@@ -996,26 +1097,176 @@ export const ServerConnectionModal: React.FC<{
         document.execCommand("copy");
         document.body.removeChild(el);
       }
-      setCopiedUrl(url);
+      setCopiedText(text);
     } catch {
-      setCopiedUrl(url);
+      setCopiedText(text);
     }
-    window.setTimeout(() => setCopiedUrl((cur) => (cur === url ? null : cur)), 2000);
+    window.setTimeout(() => setCopiedText((cur) => (cur === text ? null : cur)), 2000);
   };
 
   return (
     <div className="modal-backdrop open" onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal">
+      <div className="modal" style={{ maxWidth: isMobile ? "520px" : "660px" }}>
         <div className="modal-header">
-          <div className="modal-title">📡 桌面端服务连接设置（手机 / 局域网协同）</div>
+          <div className="modal-title">📡 桌面端服务与手机配对（局域网协同）</div>
           <button className="modal-close" onClick={onClose}>×</button>
         </div>
 
-        <div className="modal-body">
-          {!isMobile && lanUrls.length > 0 && (
+        <div className="modal-body" style={{ display: "grid", gap: "12px" }}>
+          {!isMobile && (
+            <div className="check-card" style={{ flexDirection: "column", alignItems: "stretch", gap: "12px" }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
+                <div>
+                  <div style={{ fontSize: "13px", fontWeight: 700, color: "var(--text-primary)" }}>
+                    📱 手机扫码 / 6 位配对码免密登录
+                  </div>
+                  <div style={{ fontSize: "11.5px", color: "var(--text-muted)", marginTop: "2px" }}>
+                    单次消费 · 3 分钟有效 · 配对后 30 天内同 Wi-Fi / Tailscale 免密直连
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={pairingLoading}
+                  onClick={() => void loadDesktopPairingAndDevices(true)}
+                >
+                  {pairingLoading ? "生成中..." : "🔄 重新生成"}
+                </button>
+              </div>
+
+              {pairingError ? (
+                <div style={{ fontSize: "12px", color: "#fbbf24", background: "rgba(245, 158, 11, 0.12)", padding: "8px 10px", borderRadius: "8px" }}>
+                  请先在桌面端完成账号登录后再生成手机配对码（{pairingError}）
+                </div>
+              ) : (
+                <div className="desktop-pair-panel">
+                  <div className="desktop-pair-qr-box">
+                    {qrDataUrl ? (
+                      <img src={qrDataUrl} alt="手机扫码配对二维码" width={164} height={164} />
+                    ) : (
+                      <div className="desktop-pair-qr-placeholder">
+                        {pairingLoading ? "生成二维码..." : "待生成"}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="desktop-pair-meta">
+                    <div className="desktop-pair-otp-row">
+                      <span className="desktop-pair-label">6 位临时配对码</span>
+                      <span className={`desktop-pair-timer ${countdownSec <= 30 ? "warn" : ""}`}>
+                        {countdownSec > 0 ? `剩余 ${formatCountdown(countdownSec)}` : "已过期，请刷新"}
+                      </span>
+                    </div>
+                    <div className="desktop-pair-otp-code">{spacedOtp}</div>
+
+                    <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                      {pairing?.code && (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => void copyString(pairing.code)}
+                        >
+                          {copiedText === pairing.code ? "✓ 已复制配对码" : "复制配对码"}
+                        </button>
+                      )}
+                      {effectiveQrUrl && (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => void copyString(effectiveQrUrl)}
+                        >
+                          {copiedText === effectiveQrUrl ? "✓ 已复制链接" : "复制扫码链接"}
+                        </button>
+                      )}
+                    </div>
+
+                    {lanUrls.length > 0 && (
+                      <div style={{ display: "grid", gap: "4px", marginTop: "2px" }}>
+                        <span style={{ fontSize: "11px", color: "var(--text-muted)" }}>选择扫码/访问网卡地址：</span>
+                        <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                          {lanUrls.map((url) => {
+                            const selected = (selectedLanUrl || lanUrls[0]) === url;
+                            return (
+                              <button
+                                key={url}
+                                type="button"
+                                className={`btn btn-sm ${selected ? "btn-toggle-active" : ""}`}
+                                onClick={() => setSelectedLanUrl(url)}
+                              >
+                                {url}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {!isMobile && (
             <div className="check-card" style={{ flexDirection: "column", alignItems: "stretch", gap: "8px" }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
+                <span style={{ fontSize: "12.5px", fontWeight: 600, color: "var(--text-primary)" }}>
+                  🔒 已授权移动设备（{activeDevices.length}）
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => void loadDesktopPairingAndDevices(false)}
+                >
+                  刷新列表
+                </button>
+              </div>
+              {activeDevices.length === 0 ? (
+                <div style={{ fontSize: "12px", color: "var(--text-muted)", padding: "6px 0" }}>
+                  暂无已配对的手机设备。用手机扫码或在手机端输入 6 位配对码即可自动授权接入。
+                </div>
+              ) : (
+                <div style={{ display: "grid", gap: "6px" }}>
+                  {activeDevices.map((dev) => (
+                    <div key={dev.id} className="lan-device-row">
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: "12.5px", fontWeight: 600, color: "var(--text-primary)" }}>
+                          {dev.device_name}
+                          <span style={{ marginLeft: "8px", fontSize: "11px", fontWeight: 400, color: "var(--text-muted)" }}>
+                            IP: {dev.ip_address}
+                          </span>
+                        </div>
+                        <div style={{ fontSize: "11px", color: "var(--text-muted)", marginTop: "2px" }}>
+                          最近活跃: {dev.last_active_at.slice(0, 19).replace("T", " ")} · 有效期至 {dev.expires_at.slice(0, 10)}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        style={{ color: "#fda4af", borderColor: "rgba(244, 63, 94, 0.4)" }}
+                        disabled={revokingId === dev.id}
+                        onClick={async () => {
+                          setRevokingId(dev.id);
+                          try {
+                            await api.revokeLanDevice(dev.id);
+                            await loadDesktopPairingAndDevices(false);
+                          } finally {
+                            setRevokingId(null);
+                          }
+                        }}
+                      >
+                        {revokingId === dev.id ? "吊销中..." : "踢下线"}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {!isMobile && lanUrls.length > 0 && (
+            <div className="check-card" style={{ flexDirection: "column", alignItems: "stretch", gap: "6px" }}>
               <div style={{ fontSize: "12px", fontWeight: 600, color: "var(--text-primary)" }}>
-                本台电脑可供手机端填入的局域网地址
+                本台电脑局域网服务地址（手机浏览器可直接打开或复制填入）
               </div>
               <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
                 {lanUrls.map((url) => (
@@ -1037,15 +1288,12 @@ export const ServerConnectionModal: React.FC<{
                       type="button"
                       className="btn"
                       style={{ flexShrink: 0, padding: "4px 10px", fontSize: "11.5px" }}
-                      onClick={() => handleCopyLanUrl(url)}
+                      onClick={() => void copyString(url)}
                     >
-                      {copiedUrl === url ? "✓ 已复制" : "复制地址"}
+                      {copiedText === url ? "✓ 已复制" : "复制地址"}
                     </button>
                   </div>
                 ))}
-              </div>
-              <div style={{ fontSize: "11px", color: "var(--text-muted)" }}>
-                桌面端默认已允许同 Wi-Fi（或 Tailscale 虚拟局域网）手机接入，同一地址也可用手机浏览器直接打开。
               </div>
             </div>
           )}
@@ -1113,33 +1361,12 @@ export const ServerConnectionModal: React.FC<{
               </div>
             )}
           </div>
-
-          <div
-            style={{
-              fontSize: "11.5px",
-              color: "var(--text-secondary)",
-              lineHeight: 1.65,
-              background: "var(--bg-elevated)",
-              padding: "10px 12px",
-              borderRadius: "8px",
-              border: "1px solid var(--border-subtle)",
-            }}
-          >
-            <div style={{ fontWeight: 600, color: "var(--text-primary)", marginBottom: "4px" }}>
-              手机端（Android APK / 手机浏览器）连入电脑图库步骤：
-            </div>
-            <div>1. 确保手机与 Mac / Windows 电脑连入同一个 Wi-Fi 局域网（或已登录同一 Tailscale 虚拟局域网）；</div>
-            <div>
-              2. 打包版桌面客户端已默认开放局域网接入（若首次系统弹出防火墙提示请点「允许」；源码调试请用 <code>python scripts/dev.py --lan</code> 启动）；
-            </div>
-            <div>
-              3. 将电脑端显示的 <code>http://&lt;电脑局域网IP&gt;:8000</code> 填入上方并点击「测试并保存」，即可在手机预览成片/原图、搜图或回传照片到 <code>Inbox_Mobile/</code>。
-            </div>
-          </div>
         </div>
 
         <div className="modal-footer">
-          <span style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>配置缓存在本地浏览器 / App 存储中</span>
+          <span style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>
+            源码调试局域网访问请用 <code>python scripts/dev.py --lan</code> 启动
+          </span>
           <button className="btn btn-primary" onClick={onClose}>完成</button>
         </div>
       </div>

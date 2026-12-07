@@ -198,13 +198,13 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
       {/* 1. Photo Info & Category Correction */}
       <div className="insp-section">
         <div className="photo-meta-head">
-          <div>
-            <div className="photo-name">{filename}</div>
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <div className="photo-name" title={filename}>{filename}</div>
             <div style={{ fontSize: "11px", color: "var(--text-muted)", marginTop: "2px" }}>
               {photo.category} · 置信度 {photo.confidence.toFixed(2)} · {photo.width}×{photo.height}
             </div>
           </div>
-          <div style={{ display: "flex", gap: "6px" }}>
+          <div style={{ display: "flex", gap: "5px", flexShrink: 0 }}>
             <button className="btn btn-sm" onClick={onOpenProtocol} title="查看真实 Grading JSON 与编译后的 .jsx 脚本">
               <span>{"{ } 协议/JSX"}</span>
             </button>
@@ -584,7 +584,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               style={{ height: "27px", fontSize: "11px" }}
               value={agentInstruction}
               onChange={(e) => setAgentInstruction(e.target.value)}
-              placeholder="可选指令：如「进 Camera Raw 去雾并柔和提亮阴影」"
+              placeholder="如「Camera Raw 去雾并提亮阴影」(可选)"
             />
             <button
               className="btn btn-sm"

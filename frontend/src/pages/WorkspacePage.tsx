@@ -12,11 +12,14 @@ import {
   ServerConnectionModal,
   WorkspaceTreeModal,
 } from "../components/Modals";
-import { Sidebar, type NavScope } from "../components/Sidebar";
+import { Sidebar, type CullScope, type NavScope } from "../components/Sidebar";
 import { TopBar } from "../components/TopBar";
+import { useMobileViewport } from "../hooks/useMobileViewport";
+import { extractBurstGroups, pickCompareSubset } from "../utils/culling";
 import {
   api,
   connectEventsWs,
+  getPhotoFileUrl,
   getStoredServerUrl,
   isBridgePending,
   isTauriRuntime,
@@ -27,6 +30,8 @@ import type {
   AgentPublicConfig,
   AgentStepTrace,
   AppConfig,
+  AuthUser,
+  CullStatus,
   EngineType,
   EnvCheckReport,
   GalleryCardItem,
@@ -45,7 +50,21 @@ interface ToastItem {
   type: "info" | "success" | "warn" | "error";
 }
 
-export const WorkspacePage: React.FC = () => {
+interface WorkspacePageProps {
+  authUser?: AuthUser | null;
+  needsLibrarySetup?: boolean;
+  initialLibraryRoot?: string;
+  onCompleteLibrarySetup?: (libraryRoot: string) => Promise<void>;
+  onLogout?: () => void;
+}
+
+export const WorkspacePage: React.FC<WorkspacePageProps> = ({
+  authUser = null,
+  needsLibrarySetup = false,
+  initialLibraryRoot = "",
+  onCompleteLibrarySetup,
+  onLogout,
+}) => {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [stats, setStats] = useState<SidebarStats | null>(null);
   const [config, setConfig] = useState<AppConfig | null>(null);
@@ -56,6 +75,7 @@ export const WorkspacePage: React.FC = () => {
   const [photos, setPhotos] = useState<PhotoRecord[]>([]);
 
   const [activeScope, setActiveScope] = useState<NavScope>("all_main");
+  const [cullScope, setCullScope] = useState<CullScope>("all");
   const [activeMonth, setActiveMonth] = useState<string | null>(null);
   const [engineFilter, setEngineFilter] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -66,10 +86,17 @@ export const WorkspacePage: React.FC = () => {
   const [selectedCardKey, setSelectedCardKey] = useState<string | null>(null);
   const [batchMode, setBatchMode] = useState(false);
   const [batchSelectedKeys, setBatchSelectedKeys] = useState<Set<string>>(new Set());
+  const [collapseBursts, setCollapseBursts] = useState(true);
+  const [expandedBurstIds, setExpandedBurstIds] = useState<Set<string>>(new Set());
+  const [compareCardKeys, setCompareCardKeys] = useState<string[]>([]);
+  const [eyeZoomEnabled, setEyeZoomEnabled] = useState(false);
   const [spacePeek, setSpacePeek] = useState(false);
 
   const [isScanning, setIsScanning] = useState(false);
+  const [isAnalyzingCulling, setIsAnalyzingCulling] = useState(false);
   const [isGrading, setIsGrading] = useState(false);
+  const [setupRootInput, setSetupRootInput] = useState(initialLibraryRoot || "~/Pictures/PixelFlow");
+  const [isSavingSetupRoot, setIsSavingSetupRoot] = useState(false);
   const [psRunning, setPsRunning] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
@@ -86,19 +113,7 @@ export const WorkspacePage: React.FC = () => {
   const [serverEpoch, setServerEpoch] = useState(0);
   const [bridgeReadyCount, setBridgeReadyCount] = useState(0);
   const [connectionError, setConnectionError] = useState(false);
-  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() => {
-    if (typeof window === "undefined") return false;
-    return window.matchMedia("(max-width: 768px)").matches;
-  });
-
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    const mql = window.matchMedia("(max-width: 768px)");
-    const onChange = (ev: MediaQueryListEvent) => setIsMobileViewport(ev.matches);
-    setIsMobileViewport(mql.matches);
-    mql.addEventListener("change", onChange);
-    return () => mql.removeEventListener("change", onChange);
-  }, []);
+  const isMobileViewport = useMobileViewport();
 
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -142,7 +157,14 @@ export const WorkspacePage: React.FC = () => {
     if (searchQuery.trim()) {
       const t0 = performance.now();
       try {
-        const res = await api.searchPhotos(searchQuery.trim(), 50, activeScope === "截图与文档");
+        const cullFilter: CullStatus | undefined =
+          cullScope === "pick" || cullScope === "reject" ? cullScope : undefined;
+        const res = await api.searchPhotos(
+          searchQuery.trim(),
+          50,
+          activeScope === "截图与文档",
+          cullFilter
+        );
         setSearchLatencyMs(performance.now() - t0);
         const scores: Record<string, number> = {};
         const items: PhotoRecord[] = [];
@@ -173,9 +195,19 @@ export const WorkspacePage: React.FC = () => {
       queryParams.category = activeScope;
     }
 
+    if (cullScope === "pick" || cullScope === "reject") {
+      queryParams.cull_status = cullScope;
+    } else if (cullScope === "ai_recommended") {
+      queryParams.ai_recommended = true;
+    } else if (cullScope === "suspect") {
+      queryParams.suspect_reject = true;
+    } else if (cullScope === "blur" || cullScope === "exposure" || cullScope === "eyes_closed") {
+      queryParams.reject_reason = cullScope;
+    }
+
     const res = await api.listPhotos(queryParams);
     setPhotos(res.items);
-  }, [activeScope, activeMonth, engineFilter, searchQuery, pushToast]);
+  }, [activeScope, cullScope, activeMonth, engineFilter, searchQuery, pushToast]);
 
   useEffect(() => {
     let cancelled = false;
@@ -264,7 +296,9 @@ export const WorkspacePage: React.FC = () => {
         evt.type === "photos.metadata_refreshed" ||
         evt.type === "photos.reclassified" ||
         evt.type === "photo.render_deleted" ||
-        evt.type === "photo.deleted"
+        evt.type === "photo.deleted" ||
+        evt.type === "culling.analyzed" ||
+        evt.type === "culling.status_updated"
       ) {
         loadMetadata().catch(() => {});
         loadPhotos().catch(() => {});
@@ -373,6 +407,47 @@ export const WorkspacePage: React.FC = () => {
   );
 
   const selectedPhoto = selectedCard?.photo || null;
+  const burstGroups = useMemo(() => extractBurstGroups(galleryCards), [galleryCards]);
+  const compareCards = useMemo(() => {
+    if (compareCardKeys.length < 2) return [];
+    const byKey = new Map(galleryCards.map((c) => [c.key, c]));
+    return compareCardKeys
+      .map((k) => byKey.get(k))
+      .filter((c): c is GalleryCardItem => Boolean(c));
+  }, [compareCardKeys, galleryCards]);
+
+  const openMultiCompare = useCallback((subset: GalleryCardItem[]) => {
+    const limited = subset.slice(0, 4);
+    if (limited.length < 2) return;
+    setCompareCardKeys(limited.map((c) => c.key));
+    setSelectedCardKey(limited[0].key);
+    setViewMode("compare");
+  }, []);
+
+  const stepBurstGroup = useCallback(
+    (delta: -1 | 1) => {
+      if (!burstGroups.length) return;
+      const currentGid =
+        selectedPhoto?.burst_group_id || compareCards[0]?.photo.burst_group_id || null;
+      const curIdx = currentGid ? burstGroups.findIndex((g) => g.burstId === currentGid) : -1;
+      const nextIdx =
+        curIdx >= 0
+          ? (curIdx + delta + burstGroups.length) % burstGroups.length
+          : delta > 0
+            ? 0
+            : burstGroups.length - 1;
+      const nextGroup = burstGroups[nextIdx];
+      const subset = pickCompareSubset(nextGroup.members, 4);
+      setSelectedCardKey(nextGroup.coverCard.key);
+      if (viewMode === "compare" && (compareCardKeys.length >= 2 || subset.length >= 2)) {
+        setCompareCardKeys(subset.map((c) => c.key));
+      }
+      setStatusLastAction(
+        `已切换至第 ${nextIdx + 1}/${burstGroups.length} 组连拍（${nextGroup.members.length} 张）`
+      );
+    },
+    [burstGroups, selectedPhoto?.burst_group_id, compareCards, viewMode, compareCardKeys.length]
+  );
   const targetGradingEngine: EngineType =
     selectedCard?.engine ?? selectedPhoto?.active_engine ?? "builtin";
 
@@ -458,31 +533,179 @@ export const WorkspacePage: React.FC = () => {
     }
   }, [selectedPhoto?.id, selectedCard?.key, selectedCard?.updatedAt, selectedPhoto?.updated_at]);
 
-  // 键盘快捷键：Space 按住看原图，左右键切换照片卡片
+  const handleAnalyzeCulling = useCallback(async () => {
+    setIsAnalyzingCulling(true);
+    try {
+      const res = await api.analyzeCulling({ recompute_quality: true });
+      await Promise.all([loadMetadata(), loadPhotos()]);
+      setStatusLastAction(
+        `初筛/聚类完成：分析 ${res.analyzed_count} 张 · 连拍 ${res.culling.burst_groups} 组 · 耗时 ${res.elapsed_ms.toFixed(0)}ms`
+      );
+      pushToast(
+        "AI 初筛与连拍聚类完成",
+        `已评估 ${res.analyzed_count} 张照片 · 连拍 ${res.culling.burst_groups} 组 · AI 推荐 ${res.culling.ai_recommended} 张 · 疑似废片 ${res.culling.suspect_total} 张`,
+        "success"
+      );
+    } catch (err) {
+      pushToast("初筛聚类失败", String(err), "error");
+    } finally {
+      setIsAnalyzingCulling(false);
+    }
+  }, [loadMetadata, loadPhotos, pushToast]);
+
+  const handleUpdateCullStatus = useCallback(
+    async (
+      photoId: string,
+      nextStatus: CullStatus,
+      options?: { autoAdvance?: boolean }
+    ) => {
+      const prevPhoto = photos.find((p) => p.id === photoId);
+      const prevStatus: CullStatus = prevPhoto?.cull_status || "unreviewed";
+      const label =
+        nextStatus === "pick" ? "✓ 已精选" : nextStatus === "reject" ? "✕ 已淘汰" : "↺ 已重置未审";
+
+      setPhotos((prev) =>
+        prev.map((p) => (p.id === photoId ? { ...p, cull_status: nextStatus } : p))
+      );
+      setStatusLastAction(`${label}（可随时用 P / X / U 修改）`);
+
+      const advancePool =
+        viewMode === "compare" && compareCards.length > 1 ? compareCards : galleryCards;
+      if (options?.autoAdvance && advancePool.length > 1) {
+        const idx = advancePool.findIndex((c) => c.key === selectedCard?.key);
+        const safeIdx = idx >= 0 ? idx : 0;
+        const nextIdx = (safeIdx + 1) % advancePool.length;
+        setSelectedCardKey(advancePool[nextIdx].key);
+      }
+
+      try {
+        await api.updateCullStatus([photoId], nextStatus);
+        await loadMetadata();
+      } catch (err) {
+        setPhotos((prev) =>
+          prev.map((p) => (p.id === photoId ? { ...p, cull_status: prevStatus } : p))
+        );
+        pushToast("更新选片状态失败", String(err), "error");
+      }
+    },
+    [photos, galleryCards, compareCards, viewMode, selectedCard?.key, loadMetadata, pushToast]
+  );
+
+  // NFR < 30ms 切换保障：预加载当前选中照片前后 3 张预览图
   useEffect(() => {
+    if (isMobileViewport || !galleryCards.length || !selectedCard) return;
+    const idx = galleryCards.findIndex((c) => c.key === selectedCard.key);
+    if (idx < 0) return;
+    const preloaders: HTMLImageElement[] = [];
+    for (let offset = -3; offset <= 3; offset++) {
+      if (offset === 0) continue;
+      const neighbor = galleryCards[idx + offset];
+      if (!neighbor) continue;
+      const img = new Image();
+      img.src = neighbor.render
+        ? getPhotoFileUrl(neighbor.photo.id, "render", neighbor.updatedAt, neighbor.engine ?? undefined)
+        : getPhotoFileUrl(neighbor.photo.id, "thumb", neighbor.photo.updated_at);
+      preloaders.push(img);
+    }
+    return () => {
+      for (const img of preloaders) {
+        img.src = "";
+      }
+    };
+  }, [isMobileViewport, galleryCards, selectedCard]);
+
+  // 键盘快捷键：Space 按住看原图，←/→ 切图，P/X/U 极速审片 (FR-304)
+  useEffect(() => {
+    const anyModalOpen =
+      modalEnvOpen ||
+      modalCategoryOpen ||
+      modalExportOpen ||
+      modalProtocolOpen ||
+      modalTreeOpen ||
+      modalServerOpen ||
+      Boolean(deleteModalCard) ||
+      needsLibrarySetup;
+
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (document.activeElement as HTMLElement | null)?.tagName;
       if (tag && ["INPUT", "TEXTAREA", "SELECT"].includes(tag)) return;
+      if (anyModalOpen) {
+        if (e.key === "Escape") {
+          setModalEnvOpen(false);
+          setModalCategoryOpen(false);
+          setModalExportOpen(false);
+          setModalProtocolOpen(false);
+          setModalTreeOpen(false);
+          if (!isDeleting) setDeleteModalCard(null);
+        }
+        return;
+      }
 
-      if (e.code === "Space" && viewMode === "compare") {
-        e.preventDefault();
-        setSpacePeek(true);
-      } else if (e.code === "ArrowRight" || e.code === "ArrowLeft") {
-        if (!galleryCards.length) return;
-        const idx = galleryCards.findIndex((c) => c.key === selectedCard?.key);
-        const safeIdx = idx >= 0 ? idx : 0;
-        const nextIdx =
-          e.code === "ArrowRight"
-            ? (safeIdx + 1) % galleryCards.length
-            : (safeIdx - 1 + galleryCards.length) % galleryCards.length;
-        setSelectedCardKey(galleryCards[nextIdx].key);
-      } else if (e.key === "Escape") {
+      if (e.key === "Escape") {
+        if (viewMode === "compare") {
+          setEyeZoomEnabled(false);
+          setCompareCardKeys([]);
+          setViewMode("masonry");
+          return;
+        }
         setModalEnvOpen(false);
         setModalCategoryOpen(false);
         setModalExportOpen(false);
         setModalProtocolOpen(false);
         setModalTreeOpen(false);
         if (!isDeleting) setDeleteModalCard(null);
+        return;
+      }
+
+      if (e.code === "Space" && viewMode === "compare") {
+        e.preventDefault();
+        setSpacePeek(true);
+      } else if (e.code === "ArrowRight" || e.code === "ArrowLeft") {
+        const navPool =
+          viewMode === "compare" && compareCards.length >= 2 ? compareCards : galleryCards;
+        if (!navPool.length) return;
+        const idx = navPool.findIndex((c) => c.key === selectedCard?.key);
+        const safeIdx = idx >= 0 ? idx : 0;
+        const nextIdx =
+          e.code === "ArrowRight"
+            ? (safeIdx + 1) % navPool.length
+            : (safeIdx - 1 + navPool.length) % navPool.length;
+        setSelectedCardKey(navPool[nextIdx].key);
+      } else if (e.code === "ArrowUp" || e.code === "ArrowDown") {
+        if (burstGroups.length > 0) {
+          e.preventDefault();
+          stepBurstGroup(e.code === "ArrowDown" ? 1 : -1);
+        }
+      } else if (!e.metaKey && !e.ctrlKey && !e.altKey) {
+        const lower = e.key.toLowerCase();
+        if (lower === "e") {
+          e.preventDefault();
+          if (viewMode !== "compare") {
+            const checkedSubset = galleryCards.filter((c) => batchSelectedKeys.has(c.key));
+            if (checkedSubset.length >= 2 && checkedSubset.length <= 4) {
+              setCompareCardKeys(checkedSubset.map((c) => c.key));
+              setSelectedCardKey(checkedSubset[0].key);
+            } else if (selectedCard) {
+              setCompareCardKeys([]);
+            }
+            setViewMode("compare");
+            setEyeZoomEnabled(true);
+          } else {
+            setEyeZoomEnabled((v) => !v);
+          }
+          return;
+        }
+        if (!selectedPhoto) return;
+        if (lower === "p") {
+          e.preventDefault();
+          void handleUpdateCullStatus(selectedPhoto.id, "pick", { autoAdvance: true });
+        } else if (lower === "x") {
+          e.preventDefault();
+          void handleUpdateCullStatus(selectedPhoto.id, "reject", { autoAdvance: true });
+        } else if (lower === "u") {
+          e.preventDefault();
+          void handleUpdateCullStatus(selectedPhoto.id, "unreviewed", { autoAdvance: false });
+        }
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
@@ -494,14 +717,44 @@ export const WorkspacePage: React.FC = () => {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
     };
-  }, [viewMode, galleryCards, selectedCard?.key, isDeleting]);
+  }, [
+    viewMode,
+    galleryCards,
+    compareCards,
+    burstGroups,
+    batchSelectedKeys,
+    selectedCard,
+    selectedPhoto,
+    handleUpdateCullStatus,
+    stepBurstGroup,
+    isDeleting,
+    modalEnvOpen,
+    modalCategoryOpen,
+    modalExportOpen,
+    modalProtocolOpen,
+    modalTreeOpen,
+    modalServerOpen,
+    deleteModalCard,
+    needsLibrarySetup,
+  ]);
 
   const stageTitle = useMemo(() => {
+    const cullTitleMap: Record<CullScope, string> = {
+      all: "全部照片",
+      ai_recommended: "★ AI 推荐精选",
+      pick: "✓ 已精选 (Pick)",
+      suspect: "⚠️ 疑似废片",
+      blur: "⚠️ 疑似模糊废片",
+      exposure: "⚠️ 曝光异常废片",
+      eyes_closed: "⚠️ 闭眼废片",
+      reject: "✕ 已淘汰 (Reject)",
+    };
     if (searchQuery.trim()) return `语义检索：“${searchQuery.trim()}” (${galleryCards.length} 项)`;
     if (activeMonth) return `${activeMonth} 时间轴`;
+    if (cullScope !== "all") return cullTitleMap[cullScope];
     if (activeScope === "all_main") return "全部照片";
     return activeScope;
-  }, [searchQuery, galleryCards.length, activeMonth, activeScope]);
+  }, [searchQuery, galleryCards.length, activeMonth, activeScope, cullScope]);
 
   const handleUploadFiles = async (files: FileList) => {
     setIsScanning(true);
@@ -763,6 +1016,7 @@ export const WorkspacePage: React.FC = () => {
     return (
       <>
         <MobileAppView
+          authUser={authUser}
           health={health}
           stats={stats}
           categories={config?.categories || []}
@@ -776,14 +1030,20 @@ export const WorkspacePage: React.FC = () => {
             setActiveMonth(null);
             setActiveScope(scope);
           }}
+          onUpdateCullStatus={(photoId, status) =>
+            void handleUpdateCullStatus(photoId, status, { autoAdvance: false })
+          }
           onOpenServerConfig={() => setModalServerOpen(true)}
           onRefreshLibrary={async () => {
             await Promise.all([loadMetadata(), loadPhotos()]);
           }}
+          onLogout={onLogout}
         />
 
         <ServerConnectionModal
           open={modalServerOpen}
+          health={health}
+          isMobile={true}
           onClose={() => setModalServerOpen(false)}
           onConnected={() => {
             setConnectionError(false);
@@ -812,19 +1072,23 @@ export const WorkspacePage: React.FC = () => {
 
       <TopBar
         libraryRoot={health?.library_root || "~/Pictures/PixelFlow"}
+        authUser={authUser}
         searchQuery={searchQuery}
         searchLatencyMs={searchLatencyMs}
         envReport={envReport}
         exportSelectedCount={batchSelectedKeys.size}
         isScanning={isScanning}
+        isAnalyzingCulling={isAnalyzingCulling}
         onSearchChange={setSearchQuery}
         onClearSearch={() => setSearchQuery("")}
         onOpenWorkspaceTree={() => setModalTreeOpen(true)}
         onOpenServerConfig={() => setModalServerOpen(true)}
         onOpenEnvCheck={() => setModalEnvOpen(true)}
         onScanOrUploadClick={() => fileInputRef.current?.click()}
+        onAnalyzeCulling={handleAnalyzeCulling}
         onOpenCategoryConfig={() => setModalCategoryOpen(true)}
         onOpenExport={() => setModalExportOpen(true)}
+        onLogout={onLogout}
       />
 
       <main className="workspace">
@@ -832,14 +1096,22 @@ export const WorkspacePage: React.FC = () => {
           stats={stats}
           health={health}
           activeScope={activeScope}
+          cullScope={cullScope}
           activeMonth={activeMonth}
           pendingFolderName={config?.pending_folder || "待确认"}
           onSelectScope={(scope) => {
             setActiveMonth(null);
+            setCullScope("all");
             setActiveScope(scope);
+          }}
+          onSelectCullScope={(scope) => {
+            setActiveMonth(null);
+            setActiveScope("all_main");
+            setCullScope(scope);
           }}
           onSelectMonth={(ym) => {
             setActiveScope("all_main");
+            setCullScope("all");
             setActiveMonth(ym);
           }}
           onDropPhotoToCategory={handleRecategorize}
@@ -850,11 +1122,25 @@ export const WorkspacePage: React.FC = () => {
           <section className="center-stage">
             <CompareView
               cards={galleryCards}
+              compareCards={compareCards}
               selectedCard={selectedCard}
               draftParams={draftParams}
               spacePeek={spacePeek}
+              eyeZoomEnabled={eyeZoomEnabled}
+              burstGroupCount={burstGroups.length}
               onSelectCard={(card) => setSelectedCardKey(card.key)}
-              onBackToGrid={() => setViewMode("masonry")}
+              onSwitchCompareCards={(subset) => openMultiCompare(subset)}
+              onExitMultiCompare={() => setCompareCardKeys([])}
+              onToggleEyeZoom={() => setEyeZoomEnabled((v) => !v)}
+              onStepBurstGroup={stepBurstGroup}
+              onUpdateCullStatus={(photoId, status) => {
+                void handleUpdateCullStatus(photoId, status, { autoAdvance: true });
+              }}
+              onBackToGrid={() => {
+                setEyeZoomEnabled(false);
+                setCompareCardKeys([]);
+                setViewMode("masonry");
+              }}
               onSetSpacePeek={setSpacePeek}
             />
           </section>
@@ -868,17 +1154,46 @@ export const WorkspacePage: React.FC = () => {
             engineFilter={engineFilter}
             batchMode={batchMode}
             batchSelectedKeys={batchSelectedKeys}
+            collapseBursts={collapseBursts}
+            expandedBurstIds={expandedBurstIds}
             stageTitle={stageTitle}
             searchScores={searchScores}
             pendingFolderName={config?.pending_folder || "待确认"}
             onSelectCard={(card) => setSelectedCardKey(card.key)}
             onDoubleClickCard={(card) => {
+              setCompareCardKeys([]);
               setSelectedCardKey(card.key);
               setViewMode("compare");
             }}
+            onCompareCards={openMultiCompare}
+            onUpdateCullStatus={(photoId, status) => {
+              void handleUpdateCullStatus(photoId, status, { autoAdvance: false });
+            }}
             onRequestDeleteCard={(card) => setDeleteModalCard(card)}
-            onChangeViewMode={setViewMode}
+            onChangeViewMode={(nextMode) => {
+              if (nextMode !== "compare") {
+                setEyeZoomEnabled(false);
+                setCompareCardKeys([]);
+              } else {
+                const checkedSubset = galleryCards.filter((c) => batchSelectedKeys.has(c.key));
+                if (checkedSubset.length >= 2 && checkedSubset.length <= 4) {
+                  setCompareCardKeys(checkedSubset.map((c) => c.key));
+                } else {
+                  setCompareCardKeys([]);
+                }
+              }
+              setViewMode(nextMode);
+            }}
             onChangeEngineFilter={setEngineFilter}
+            onToggleCollapseBursts={() => setCollapseBursts((v) => !v)}
+            onToggleExpandBurst={(burstId) => {
+              setExpandedBurstIds((prev) => {
+                const next = new Set(prev);
+                if (next.has(burstId)) next.delete(burstId);
+                else next.add(burstId);
+                return next;
+              });
+            }}
             onToggleBatchMode={() => {
               setBatchMode((b) => {
                 if (b) setBatchSelectedKeys(new Set());
@@ -897,6 +1212,7 @@ export const WorkspacePage: React.FC = () => {
             onResetFilters={() => {
               setSearchQuery("");
               setActiveScope("all_main");
+              setCullScope("all");
               setActiveMonth(null);
               setEngineFilter("all");
             }}
@@ -993,8 +1309,13 @@ export const WorkspacePage: React.FC = () => {
           <span>{statusLastAction}</span>
         </div>
         <div className="statusbar-group">
+          <span><span className="kbd">P</span> 精选</span>
+          <span><span className="kbd">X</span> 淘汰</span>
+          <span><span className="kbd">U</span> 重置</span>
+          <span><span className="kbd">E</span> 盯眼 100%</span>
           <span><span className="kbd">Space</span> 长按看原图</span>
           <span><span className="kbd">←</span><span className="kbd">→</span> 切换</span>
+          <span><span className="kbd">↑</span><span className="kbd">↓</span> 连拍组</span>
           <button
             className="btn btn-sm"
             style={{ height: "20px", fontSize: "10.5px", padding: "0 7px" }}
@@ -1172,6 +1493,50 @@ export const WorkspacePage: React.FC = () => {
           </div>
         ))}
       </div>
+
+      {needsLibrarySetup && onCompleteLibrarySetup && (
+        <div className="modal-backdrop open">
+          <div className="modal" style={{ maxWidth: "500px" }}>
+            <div className="modal-header">
+              <div className="modal-title">📁 欢迎使用 V3！绑定当前账号的本机图库目录</div>
+            </div>
+            <div className="modal-body">
+              <p style={{ margin: 0, fontSize: "12.5px", color: "var(--text-secondary)", lineHeight: 1.6 }}>
+                每个账号在本机独立绑定一个图库根目录，原图与 AI 选片全量留在本机磁盘，绝不上传云端。
+              </p>
+              <label style={{ display: "grid", gap: "6px", fontSize: "12px", fontWeight: 600 }}>
+                <span>图库根目录路径</span>
+                <input
+                  className="form-input"
+                  value={setupRootInput}
+                  onChange={(e) => setSetupRootInput(e.target.value)}
+                  placeholder="例如：~/Pictures/PixelFlow"
+                />
+              </label>
+            </div>
+            <div className="modal-footer">
+              <button
+                className="btn btn-primary"
+                disabled={isSavingSetupRoot || !setupRootInput.trim()}
+                onClick={async () => {
+                  setIsSavingSetupRoot(true);
+                  try {
+                    await onCompleteLibrarySetup(setupRootInput.trim());
+                    await Promise.all([loadMetadata(), loadPhotos()]);
+                    pushToast("图库目录已绑定", `当前图库: ${setupRootInput.trim()}`, "success");
+                  } catch (err) {
+                    pushToast("绑定目录失败", String(err), "error");
+                  } finally {
+                    setIsSavingSetupRoot(false);
+                  }
+                }}
+              >
+                {isSavingSetupRoot ? "正在初始化工作区..." : "确认绑定并进入工作台"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

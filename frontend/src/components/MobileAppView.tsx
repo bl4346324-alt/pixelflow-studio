@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, getApiBase, getConfiguredServerUrl, getPhotoFileUrl } from "../services/api";
 import type {
+  AuthUser,
   CategoryRule,
+  CullStatus,
   GalleryCardItem,
   HealthResponse,
   SidebarStats,
@@ -22,6 +24,7 @@ interface UploadQueueItem {
 }
 
 interface MobileAppViewProps {
+  authUser?: AuthUser | null;
   health: HealthResponse | null;
   stats: SidebarStats | null;
   categories: CategoryRule[];
@@ -32,8 +35,10 @@ interface MobileAppViewProps {
   connectionError: boolean;
   onSearchChange: (q: string) => void;
   onSelectScope: (scope: NavScope) => void;
+  onUpdateCullStatus?: (photoId: string, status: CullStatus) => void;
   onOpenServerConfig: () => void;
   onRefreshLibrary: () => Promise<void>;
+  onLogout?: () => void;
 }
 
 const SLIDE_GAP_PX = 20;
@@ -128,6 +133,14 @@ const IconChevronRight: React.FC = () => (
 const IconChevronLeft: React.FC = () => (
   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
     <path d="m15 18-6-6 6-6" />
+  </svg>
+);
+
+const IconLogout: React.FC = () => (
+  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+    <polyline points="16 17 21 12 16 7" />
+    <line x1="21" y1="12" x2="9" y2="12" />
   </svg>
 );
 
@@ -534,6 +547,7 @@ const MobilePhotoViewer: React.FC<MobilePhotoViewerProps> = ({
 };
 
 export const MobileAppView: React.FC<MobileAppViewProps> = ({
+  authUser = null,
   health,
   stats,
   categories,
@@ -544,8 +558,10 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
   connectionError,
   onSearchChange,
   onSelectScope,
+  onUpdateCullStatus,
   onOpenServerConfig,
   onRefreshLibrary,
+  onLogout,
 }) => {
   const [tab, setTab] = useState<MobileTab>("photos");
   const [searchOpen, setSearchOpen] = useState(Boolean(searchQuery));
@@ -663,9 +679,39 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
   const visibleCats = categories.filter((c) => !c.hide_from_timeline);
   const doneCount = queue.filter((q) => q.status === "ingested" || q.status === "duplicate").length;
   const failedCount = queue.filter((q) => q.status === "error").length;
+  const activeLightboxCard = lightboxIdx !== null ? cards[lightboxIdx] || null : null;
 
   return (
     <div className="mob-light-app">
+      {activeLightboxCard && onUpdateCullStatus && (
+        <div className="mob-viewer-cull-bar" role="group" aria-label="手机快速选片">
+          <button
+            type="button"
+            className={`mob-cull-btn pick ${activeLightboxCard.photo.cull_status === "pick" ? "active" : ""}`}
+            onClick={() =>
+              onUpdateCullStatus(
+                activeLightboxCard.photo.id,
+                activeLightboxCard.photo.cull_status === "pick" ? "unreviewed" : "pick"
+              )
+            }
+          >
+            {activeLightboxCard.photo.cull_status === "pick" ? "✓ 已精选" : "✓ 精选"}
+          </button>
+          <button
+            type="button"
+            className={`mob-cull-btn reject ${activeLightboxCard.photo.cull_status === "reject" ? "active" : ""}`}
+            onClick={() =>
+              onUpdateCullStatus(
+                activeLightboxCard.photo.id,
+                activeLightboxCard.photo.cull_status === "reject" ? "unreviewed" : "reject"
+              )
+            }
+          >
+            {activeLightboxCard.photo.cull_status === "reject" ? "✕ 已淘汰" : "✕ 淘汰"}
+          </button>
+        </div>
+      )}
+
       <input
         ref={fileInputRef}
         type="file"
@@ -710,6 +756,21 @@ export const MobileAppView: React.FC<MobileAppViewProps> = ({
             <IconLinkHost />
             <span className={`mob-status-dot ${isConnected ? "ok" : "off"}`} />
           </button>
+          {onLogout && (
+            <button
+              type="button"
+              className="mob-icon-circle mob-nav-logout-btn"
+              onClick={onLogout}
+              aria-label="退出登录"
+              title={
+                authUser?.via_device_session
+                  ? `断开当前配对 (${authUser.display_name})`
+                  : "退出当前账号"
+              }
+            >
+              <IconLogout />
+            </button>
+          )}
         </div>
       </header>
 

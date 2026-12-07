@@ -41,6 +41,9 @@ class AppConfig(BaseModel):
     default_engine: Literal["builtin", "agent_ps"] = "builtin"
     ps_timeout_seconds: int = Field(default=30, ge=5, le=300)
     watch_debounce_seconds: float = Field(default=0.6, ge=0.1, le=10.0)
+    blur_threshold: float = Field(default=25.0, ge=1.0, le=90.0)
+    burst_max_seconds: float = Field(default=8.0, ge=0.5, le=60.0)
+    burst_min_similarity: float = Field(default=0.88, ge=0.5, le=0.999)
     categories: list[CategoryRule] = Field(default_factory=list)
 
 

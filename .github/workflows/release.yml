@@ -89,11 +89,19 @@ jobs:
         shell: bash
         run: |
           cd backend
-          "$VENV_PY" -m pytest tests/test_core.py tests/test_grading.py tests/test_packaging.py -q
+          "$VENV_PY" -m pytest tests/test_core.py tests/test_grading.py tests/test_packaging.py tests/test_v3_phase1.py tests/test_v3_phase2.py tests/test_v3_phase4.py -q
 
       - name: Build frontend bundle
         shell: bash
-        run: pnpm --dir frontend build
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.SUPABASE_URL || vars.SUPABASE_URL || 'https://prjkxtuwvqdadvijqkwd.supabase.co' }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY || vars.SUPABASE_PUBLISHABLE_KEY }}
+        run: |
+          if [ -z "${VITE_SUPABASE_PUBLISHABLE_KEY}" ]; then
+            echo "::error::Missing SUPABASE_PUBLISHABLE_KEY in GitHub Actions Secrets or Variables" >&2
+            exit 1
+          fi
+          pnpm --dir frontend build
 
       - name: Build Python Sidecar binary
         shell: bash
@@ -197,7 +205,14 @@ jobs:
 
       - name: Install frontend dependencies and build web assets
         shell: bash
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.SUPABASE_URL || vars.SUPABASE_URL || 'https://prjkxtuwvqdadvijqkwd.supabase.co' }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY || vars.SUPABASE_PUBLISHABLE_KEY }}
         run: |
+          if [ -z "${VITE_SUPABASE_PUBLISHABLE_KEY}" ]; then
+            echo "::error::Missing SUPABASE_PUBLISHABLE_KEY in GitHub Actions Secrets or Variables" >&2
+            exit 1
+          fi
           pnpm --dir frontend install --frozen-lockfile
           pnpm --dir frontend build
 

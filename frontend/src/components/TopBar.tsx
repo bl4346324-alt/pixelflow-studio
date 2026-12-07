@@ -1,21 +1,25 @@
 import React, { useEffect, useRef, useState } from "react";
-import type { EnvCheckReport } from "../types/pixelflow";
+import type { AuthUser, EnvCheckReport } from "../types/pixelflow";
 
 interface TopBarProps {
   libraryRoot: string;
+  authUser?: AuthUser | null;
   searchQuery: string;
   searchLatencyMs: number | null;
   envReport: EnvCheckReport | null;
   exportSelectedCount: number;
   isScanning: boolean;
+  isAnalyzingCulling?: boolean;
   onSearchChange: (q: string) => void;
   onClearSearch: () => void;
   onOpenWorkspaceTree: () => void;
   onOpenServerConfig: () => void;
   onOpenEnvCheck: () => void;
   onScanOrUploadClick: () => void;
+  onAnalyzeCulling?: () => void;
   onOpenCategoryConfig: () => void;
   onOpenExport: () => void;
+  onLogout?: () => void;
 }
 
 const SAMPLE_QUERIES = [
@@ -30,19 +34,23 @@ const SAMPLE_QUERIES = [
 
 export const TopBar: React.FC<TopBarProps> = ({
   libraryRoot,
+  authUser = null,
   searchQuery,
   searchLatencyMs,
   envReport,
   exportSelectedCount,
   isScanning,
+  isAnalyzingCulling = false,
   onSearchChange,
   onClearSearch,
   onOpenWorkspaceTree,
   onOpenServerConfig,
   onOpenEnvCheck,
   onScanOrUploadClick,
+  onAnalyzeCulling,
   onOpenCategoryConfig,
   onOpenExport,
+  onLogout,
 }) => {
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const searchWrapRef = useRef<HTMLDivElement>(null);
@@ -160,6 +168,17 @@ export const TopBar: React.FC<TopBarProps> = ({
           <span>{badgeText}</span>
         </button>
 
+        {onAnalyzeCulling && (
+          <button
+            className="btn"
+            onClick={onAnalyzeCulling}
+            disabled={isAnalyzingCulling || isScanning}
+            title="对当前图库重算清晰度、曝光诊断与连拍聚类推荐 (FR-201/203/204)"
+          >
+            <span>{isAnalyzingCulling ? "⏳ 初筛中..." : "✨ 重新初筛/聚类"}</span>
+          </button>
+        )}
+
         <button className="btn" onClick={onOpenServerConfig} title="配置本机或局域网桌面服务端地址（供 Android 端连入）">
           <span>📡 连接</span>
         </button>
@@ -192,6 +211,20 @@ export const TopBar: React.FC<TopBarProps> = ({
             </span>
           )}
         </button>
+
+        {authUser && onLogout && (
+          <button
+            className="btn auth-user-pill"
+            onClick={onLogout}
+            title={`${authUser.email || authUser.display_name}${
+              authUser.offline_grace ? "（当前处于 7 天离线宽限模式）" : ""
+            } · 点击退出登录`}
+          >
+            <span className="auth-user-name">{authUser.display_name || authUser.email}</span>
+            {authUser.offline_grace && <span className="auth-offline-tag">离线</span>}
+            <span className="auth-logout-label">退出</span>
+          </button>
+        )}
       </div>
     </header>
   );

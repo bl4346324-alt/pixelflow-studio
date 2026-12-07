@@ -9,7 +9,7 @@ from .config import (
     load_config,
     save_config,
 )
-from .database import Database
+from .database import SCHEMA_VERSION, Database
 from .file_ops import atomic_move_file, compute_file_md5, resolve_non_conflicting_path
 from .paths import WorkspacePaths, get_assets_dir, get_backend_root, get_luts_dir, get_models_dir
 from .workspace import init_workspace
@@ -18,6 +18,7 @@ __all__ = [
     "AppConfig",
     "CategoryRule",
     "Database",
+    "SCHEMA_VERSION",
     "WorkspacePaths",
     "atomic_move_file",
     "build_default_config",

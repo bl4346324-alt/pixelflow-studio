@@ -1,4 +1,19 @@
 export type EngineType = "builtin" | "agent_ps";
+export type CullStatus = "unreviewed" | "pick" | "reject";
+
+export interface FocusTarget {
+  x: number;
+  y: number;
+  source: "eyes" | "face" | "sharpness" | "center";
+  label: string;
+}
+
+export interface FaceDetectionRecord {
+  bbox_norm: [number, number, number, number];
+  area_ratio: number;
+  confidence: number;
+  landmarks_norm?: [number, number][];
+}
 
 export interface CameraInfo {
   make?: string | null;
@@ -127,6 +142,15 @@ export interface PhotoRecord {
   width: number;
   height: number;
   file_size: number;
+  cull_status?: CullStatus;
+  cull_score?: number;
+  sharpness_score?: number;
+  eye_status?: "open" | "closed" | "unknown" | string;
+  exposure_status?: "normal" | "overexposed" | "underexposed" | string;
+  reject_reasons?: string[];
+  faces_json?: FaceDetectionRecord[];
+  burst_group_id?: string | null;
+  is_burst_best?: boolean;
   created_at: string;
   updated_at: string;
   has_embedding: boolean;
@@ -163,7 +187,24 @@ export interface AppConfig {
   default_engine: EngineType;
   ps_timeout_seconds: number;
   watch_debounce_seconds: number;
+  blur_threshold?: number;
+  burst_max_seconds?: number;
+  burst_min_similarity?: number;
   categories: CategoryRule[];
+}
+
+export interface CullingStats {
+  total_reviewable: number;
+  ai_recommended: number;
+  pick: number;
+  reject: number;
+  unreviewed: number;
+  suspect_total: number;
+  blur: number;
+  overexposed: number;
+  underexposed: number;
+  eyes_closed: number;
+  burst_groups: number;
 }
 
 export interface SidebarStats {
@@ -174,6 +215,7 @@ export interface SidebarStats {
   year_months: Record<string, number>;
   configured_categories: CategoryRule[];
   pending_folder: string;
+  culling?: CullingStats;
 }
 
 export interface PresetCard {
@@ -335,4 +377,65 @@ export interface WsEvent {
   type: string;
   timestamp?: string;
   payload: Record<string, unknown>;
+}
+
+export interface AuthUser {
+  user_id: string;
+  email: string;
+  display_name: string;
+  offline_grace: boolean;
+  via_device_session?: boolean;
+  grace_expires_at: string | null;
+  library_root: string | null;
+}
+
+export interface OfflineAuthStatus {
+  has_offline_session: boolean;
+  valid: boolean;
+  user_id: string | null;
+  email: string | null;
+  display_name: string | null;
+  verified_at: string | null;
+  grace_expires_at: string | null;
+  days_remaining: number;
+  library_root: string | null;
+}
+
+export interface AuthVerifyResponse {
+  access_token?: string;
+  user: AuthUser;
+  needs_library_setup: boolean;
+  library_root: string;
+  offline_status: OfflineAuthStatus;
+}
+
+export interface LanPairingCreateResponse {
+  code: string;
+  qr_token: string;
+  expires_at: string;
+  expires_in_seconds: number;
+  lan_urls: string[];
+}
+
+export interface LanPairingExchangeResponse extends AuthVerifyResponse {
+  access_token: string;
+  session_id: string;
+  expires_at: string;
+}
+
+export interface LanDeviceSession {
+  id: string;
+  supabase_user_id: string;
+  device_name: string;
+  ip_address: string;
+  expires_at: string;
+  revoked_at: string | null;
+  last_active_at: string;
+}
+
+export interface CullingAnalyzeResponse {
+  analyzed_count: number;
+  total_clustered: number;
+  culling: CullingStats;
+  elapsed_ms: number;
 }

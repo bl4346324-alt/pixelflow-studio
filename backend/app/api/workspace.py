@@ -78,6 +78,10 @@ def get_workspace_directory_tree(request: Request) -> dict[str, Any]:
 def select_workspace(body: SelectWorkspaceRequest, request: Request) -> dict[str, Any]:
     runtime = request.app.state.runtime
     new_paths = runtime.switch_library_root(body.library_root)
+    user = getattr(request.state, "user", None)
+    auth_service = getattr(request.app.state, "auth_service", None)
+    if user is not None and auth_service is not None:
+        auth_service.store.set_user_library_root(user.user_id, str(new_paths.root))
     scanned = runtime.watcher.scan_inbox_and_root() if body.scan_on_switch else []
     return {
         "library_root": str(new_paths.root),

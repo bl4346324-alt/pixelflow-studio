@@ -4,13 +4,21 @@ import type {
   AgentPublicConfig,
   AppConfig,
   ApplyGradingResponse,
+  AuthUser,
+  AuthVerifyResponse,
   BatchExportResponse,
   CategoryRule,
+  CullStatus,
+  CullingAnalyzeResponse,
   EngineType,
   EnvCheckReport,
   GradingParams,
   HealthResponse,
   HistogramResponse,
+  LanDeviceSession,
+  LanPairingCreateResponse,
+  LanPairingExchangeResponse,
+  OfflineAuthStatus,
   PhotoRecord,
   PresetCard,
   ProtocolResponse,
@@ -20,6 +28,44 @@ import type {
 } from "../types/pixelflow";
 
 const SERVER_URL_STORAGE_KEY = "pixelflow.server_url";
+const LAN_TOKEN_STORAGE_KEY = "pixelflow.lan_device_token";
+let activeAuthToken = "";
+let onUnauthorizedCallback: (() => void) | null = null;
+
+export function setAuthToken(token: string | null): void {
+  activeAuthToken = (token || "").trim();
+}
+
+export function getAuthToken(): string {
+  return activeAuthToken;
+}
+
+export function getStoredLanToken(): string {
+  if (typeof window === "undefined") return "";
+  try {
+    return (window.localStorage.getItem(LAN_TOKEN_STORAGE_KEY) || "").trim();
+  } catch {
+    return "";
+  }
+}
+
+export function setStoredLanToken(token: string | null): void {
+  if (typeof window === "undefined") return;
+  try {
+    const clean = (token || "").trim();
+    if (!clean) {
+      window.localStorage.removeItem(LAN_TOKEN_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(LAN_TOKEN_STORAGE_KEY, clean);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function setOnUnauthorized(cb: (() => void) | null): void {
+  onUnauthorizedCallback = cb;
+}
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -119,10 +165,14 @@ export async function testServerConnection(serverUrl: string): Promise<HealthRes
 }
 
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+  const authHeaders: Record<string, string> = activeAuthToken
+    ? { Authorization: `Bearer ${activeAuthToken}` }
+    : {};
   const resp = await fetch(`${getApiBase()}${path}`, {
     ...init,
     headers: {
       ...(init?.body instanceof FormData ? {} : { "Content-Type": "application/json" }),
+      ...authHeaders,
       ...(init?.headers || {}),
     },
   });
@@ -137,6 +187,14 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       // ignore non-json error body
     }
+    if (
+      resp.status === 401 &&
+      path !== "/api/auth/verify" &&
+      path !== "/api/auth/offline-status" &&
+      path !== "/api/auth/offline-resume"
+    ) {
+      onUnauthorizedCallback?.();
+    }
     throw new Error(detail);
   }
   return (await resp.json()) as T;
@@ -150,17 +208,76 @@ export function getPhotoFileUrl(
 ): string {
   const v = cacheKey ? `&v=${encodeURIComponent(cacheKey)}` : "";
   const eng = engine ? `&engine=${encodeURIComponent(engine)}` : "";
-  return `${getApiBase()}/api/photos/${encodeURIComponent(photoId)}/file?kind=${kind}${eng}${v}`;
+  const tok = activeAuthToken ? `&token=${encodeURIComponent(activeAuthToken)}` : "";
+  return `${getApiBase()}/api/photos/${encodeURIComponent(photoId)}/file?kind=${kind}${eng}${v}${tok}`;
 }
 
 export function getPresetPreviewUrl(presetId: string, photoId?: string): string {
-  const qs = photoId ? `?photo_id=${encodeURIComponent(photoId)}` : "";
-  return `${getApiBase()}/api/grading/presets/${encodeURIComponent(presetId)}/preview${qs}`;
+  const params = new URLSearchParams();
+  if (photoId) params.set("photo_id", photoId);
+  if (activeAuthToken) params.set("token", activeAuthToken);
+  const qs = params.toString();
+  return `${getApiBase()}/api/grading/presets/${encodeURIComponent(presetId)}/preview${qs ? `?${qs}` : ""}`;
 }
 
 export const api = {
   getHealth(): Promise<HealthResponse> {
     return requestJson("/api/health");
+  },
+
+  verifyAuth(accessToken: string, libraryRoot?: string): Promise<AuthVerifyResponse> {
+    return requestJson("/api/auth/verify", {
+      method: "POST",
+      body: JSON.stringify({
+        access_token: accessToken,
+        ...(libraryRoot ? { library_root: libraryRoot } : {}),
+      }),
+    });
+  },
+
+  getOfflineStatus(): Promise<OfflineAuthStatus> {
+    return requestJson("/api/auth/offline-status");
+  },
+
+  offlineResume(): Promise<AuthVerifyResponse> {
+    return requestJson("/api/auth/offline-resume", { method: "POST" });
+  },
+
+  getMe(): Promise<{ user: AuthUser | null; offline_status: OfflineAuthStatus }> {
+    return requestJson("/api/auth/me");
+  },
+
+  logout(): Promise<{ logged_out: boolean }> {
+    return requestJson("/api/auth/logout", { method: "POST" });
+  },
+
+  createLanPairing(): Promise<LanPairingCreateResponse> {
+    return requestJson("/api/auth/pair/create", { method: "POST" });
+  },
+
+  exchangeLanPairing(payload: {
+    code?: string;
+    qr_token?: string;
+    device_name?: string;
+  }): Promise<LanPairingExchangeResponse> {
+    return requestJson("/api/auth/pair/exchange", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  listLanDevices(): Promise<{ devices: LanDeviceSession[] }> {
+    return requestJson("/api/auth/lan-devices");
+  },
+
+  revokeLanDevice(sessionId: string): Promise<{ revoked: boolean }> {
+    return requestJson(`/api/auth/lan-devices/${encodeURIComponent(sessionId)}`, {
+      method: "DELETE",
+    });
+  },
+
+  revokeSelfLanDevice(): Promise<{ revoked: boolean }> {
+    return requestJson("/api/auth/lan-devices/self/revoke", { method: "POST" });
   },
 
   getEnvCheck(refresh = false): Promise<EnvCheckReport> {
@@ -251,6 +368,11 @@ export const api = {
     category?: string;
     year_month?: string;
     engine?: string;
+    cull_status?: CullStatus;
+    ai_recommended?: boolean;
+    suspect_reject?: boolean;
+    reject_reason?: string;
+    burst_group_id?: string;
     include_hidden?: boolean;
     only_hidden?: boolean;
     limit?: number;
@@ -260,11 +382,38 @@ export const api = {
     if (params?.category) qs.set("category", params.category);
     if (params?.year_month) qs.set("year_month", params.year_month);
     if (params?.engine && params.engine !== "all") qs.set("engine", params.engine);
+    if (params?.cull_status) qs.set("cull_status", params.cull_status);
+    if (params?.ai_recommended) qs.set("ai_recommended", "true");
+    if (params?.suspect_reject) qs.set("suspect_reject", "true");
+    if (params?.reject_reason) qs.set("reject_reason", params.reject_reason);
+    if (params?.burst_group_id) qs.set("burst_group_id", params.burst_group_id);
     if (params?.include_hidden) qs.set("include_hidden", "true");
     if (params?.only_hidden) qs.set("only_hidden", "true");
     qs.set("limit", String(params?.limit ?? 300));
     qs.set("offset", String(params?.offset ?? 0));
     return requestJson(`/api/photos?${qs.toString()}`);
+  },
+
+  analyzeCulling(payload?: {
+    photo_ids?: string[];
+    recompute_quality?: boolean;
+    max_seconds?: number;
+    min_similarity?: number;
+  }): Promise<CullingAnalyzeResponse> {
+    return requestJson("/api/culling/analyze", {
+      method: "POST",
+      body: JSON.stringify(payload || { recompute_quality: true }),
+    });
+  },
+
+  updateCullStatus(
+    photoIds: string[],
+    cullStatus: CullStatus
+  ): Promise<{ updated_count: number; cull_status: CullStatus; photos: PhotoRecord[] }> {
+    return requestJson("/api/culling/status", {
+      method: "PATCH",
+      body: JSON.stringify({ photo_ids: photoIds, cull_status: cullStatus }),
+    });
   },
 
   getSidebarStats(): Promise<SidebarStats> {
@@ -400,13 +549,19 @@ export const api = {
     return requestJson(`/api/grading/photos/${encodeURIComponent(photoId)}/protocol${qs}`);
   },
 
-  searchPhotos(query: string, topK = 24, includeHidden = false): Promise<SearchResponse> {
+  searchPhotos(
+    query: string,
+    topK = 24,
+    includeHidden = false,
+    cullStatus?: CullStatus
+  ): Promise<SearchResponse> {
     return requestJson("/api/search", {
       method: "POST",
       body: JSON.stringify({
         query,
         top_k: topK,
         include_hidden: includeHidden,
+        ...(cullStatus ? { cull_status: cullStatus } : {}),
         min_similarity: 0.0,
       }),
     });
@@ -440,9 +595,10 @@ export const api = {
 export function connectEventsWs(onEvent: (evt: { type: string; payload: Record<string, unknown> }) => void): () => void {
   const wsProto = window.location.protocol === "https:" ? "wss:" : "ws:";
   const apiBase = getApiBase();
-  const wsUrl = apiBase
+  const baseWsUrl = apiBase
     ? `${apiBase.replace(/^http/, "ws")}/ws/events`
     : `${wsProto}//${window.location.host}/ws/events`;
+  const wsUrl = activeAuthToken ? `${baseWsUrl}?token=${encodeURIComponent(activeAuthToken)}` : baseWsUrl;
 
   let closedByCaller = false;
   let ws: WebSocket | null = null;
@@ -467,8 +623,12 @@ export function connectEventsWs(onEvent: (evt: { type: string; payload: Record<s
         // ignore malformed frames
       }
     };
-    ws.onclose = () => {
+    ws.onclose = (ev) => {
       if (pingTimer) window.clearInterval(pingTimer);
+      if (ev.code === 4401) {
+        onUnauthorizedCallback?.();
+        return;
+      }
       if (!closedByCaller) {
         reconnectTimer = window.setTimeout(connect, 2500);
       }

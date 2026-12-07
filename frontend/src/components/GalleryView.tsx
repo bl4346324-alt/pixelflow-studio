@@ -1,9 +1,17 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { getPhotoFileUrl } from "../services/api";
-import type { GalleryCardItem, GradingParams, PresetCard } from "../types/pixelflow";
+import type { CullStatus, GalleryCardItem, GradingParams, PresetCard } from "../types/pixelflow";
+import { buildGalleryDisplayItems, extractBurstGroups, pickCompareSubset } from "../utils/culling";
 import { LiveGradedImage } from "./LiveGradedImage";
 
 export type ViewMode = "masonry" | "grid" | "compare";
+
+const REJECT_REASON_LABELS: Record<string, string> = {
+  blur: "⚠️ 模糊",
+  overexposed: "⚠️ 过曝",
+  underexposed: "⚠️ 欠曝",
+  eyes_closed: "⚠️ 闭眼",
+};
 
 interface GalleryViewProps {
   cards: GalleryCardItem[];
@@ -14,14 +22,20 @@ interface GalleryViewProps {
   engineFilter: string;
   batchMode: boolean;
   batchSelectedKeys: Set<string>;
+  collapseBursts: boolean;
+  expandedBurstIds: Set<string>;
   stageTitle: string;
   searchScores: Record<string, number> | null;
   pendingFolderName: string;
   onSelectCard: (card: GalleryCardItem) => void;
   onDoubleClickCard: (card: GalleryCardItem) => void;
+  onCompareCards: (cards: GalleryCardItem[]) => void;
+  onUpdateCullStatus?: (photoId: string, cullStatus: CullStatus) => void;
   onRequestDeleteCard: (card: GalleryCardItem) => void;
   onChangeViewMode: (mode: ViewMode) => void;
   onChangeEngineFilter: (val: string) => void;
+  onToggleCollapseBursts: () => void;
+  onToggleExpandBurst: (burstId: string) => void;
   onToggleBatchMode: () => void;
   onSelectAllBatch: () => void;
   onToggleBatchCheck: (cardKey: string) => void;
@@ -38,14 +52,20 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
   engineFilter,
   batchMode,
   batchSelectedKeys,
+  collapseBursts,
+  expandedBurstIds,
   stageTitle,
   searchScores,
   pendingFolderName,
   onSelectCard,
   onDoubleClickCard,
+  onCompareCards,
+  onUpdateCullStatus,
   onRequestDeleteCard,
   onChangeViewMode,
   onChangeEngineFilter,
+  onToggleCollapseBursts,
+  onToggleExpandBurst,
   onToggleBatchMode,
   onSelectAllBatch,
   onToggleBatchCheck,
@@ -54,6 +74,16 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
 }) => {
   const [draggingExternalFiles, setDraggingExternalFiles] = useState(false);
   const [draggingPhotoId, setDraggingPhotoId] = useState<string | null>(null);
+
+  const burstGroups = useMemo(() => extractBurstGroups(cards), [cards]);
+  const displayItems = useMemo(
+    () => buildGalleryDisplayItems(cards, collapseBursts, expandedBurstIds),
+    [cards, collapseBursts, expandedBurstIds]
+  );
+  const checkedCompareCards = useMemo(() => {
+    if (batchSelectedKeys.size < 2) return [];
+    return cards.filter((c) => batchSelectedKeys.has(c.key));
+  }, [cards, batchSelectedKeys]);
 
   const handleStageDragOver = (e: React.DragEvent) => {
     if (Array.from(e.dataTransfer.types || []).includes("Files")) {
@@ -101,12 +131,29 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
             <option value="agent_ps">仅看 Ps 引擎 B (.psd)</option>
             <option value="builtin">仅看 引擎 A (内置极速)</option>
           </select>
-          <button className="btn btn-sm" onClick={onToggleBatchMode} title="开启多选以批量导出">
+          <button
+            className={`btn btn-sm ${collapseBursts ? "btn-toggle-active" : ""}`}
+            onClick={onToggleCollapseBursts}
+            title="同组连拍折叠为最佳封面卡，支持展开并排对比 (FR-302)"
+          >
+            🎞️ 连拍折叠{burstGroups.length > 0 ? ` (${burstGroups.length}组)` : ""}
+          </button>
+          <button className="btn btn-sm" onClick={onToggleBatchMode} title="勾选 2~4 张并排对比或批量导出">
             ☑️ {batchMode ? "退出多选" : "多选"}
           </button>
           {batchMode && (
             <button className="btn btn-sm" onClick={onSelectAllBatch}>
               全选当前
+            </button>
+          )}
+          {checkedCompareCards.length >= 2 && (
+            <button
+              className="btn btn-sm btn-primary"
+              disabled={checkedCompareCards.length > 4}
+              onClick={() => onCompareCards(checkedCompareCards.slice(0, 4))}
+              title={checkedCompareCards.length > 4 ? "最多支持勾选 4 张照片并排对比" : "并排对比所选照片 (支持 E 键 100% 盯眼核焦)"}
+            >
+              ◧ 并排对比 ({checkedCompareCards.length}/4)
             </button>
           )}
         </div>
@@ -147,7 +194,9 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
           </div>
         ) : (
           <div className={viewMode === "grid" ? "uniform-grid" : "masonry-grid"}>
-            {cards.map((card) => {
+            {displayItems.map((item) => {
+              const { card, burstId, burstMembers, isExpandedBurstMember } = item;
+              const isBurstStack = item.kind === "burst-stack";
               const { photo } = card;
               const filename = getFilename(photo.original_path);
               const fmt = photo.camera_info?.format || filename.split(".").pop()?.toUpperCase() || "IMG";
@@ -162,6 +211,14 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                     ? "免艺术滤镜"
                     : presetObj?.name || card.presetId;
               const matchScore = searchScores?.[photo.id];
+              const cullStatus = photo.cull_status || "unreviewed";
+              const rejectReasons = photo.reject_reasons || [];
+              const eyeText =
+                photo.eye_status === "open"
+                  ? "👁️ 睁眼"
+                  : photo.eye_status === "closed"
+                    ? "😑 闭眼"
+                    : "";
               const imgUrl = card.render
                 ? getPhotoFileUrl(photo.id, "render", card.updatedAt, card.engine ?? undefined)
                 : getPhotoFileUrl(photo.id, "thumb", photo.updated_at);
@@ -170,8 +227,10 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                 <div
                   key={card.key}
                   className={`photo-card ${isSelected ? "selected" : ""} ${
-                    draggingPhotoId === photo.id ? "dragging" : ""
-                  }`}
+                    cullStatus === "pick" ? "cull-pick" : cullStatus === "reject" ? "cull-reject" : ""
+                  } ${isBurstStack ? "burst-stack" : ""} ${
+                    isExpandedBurstMember ? "burst-member" : ""
+                  } ${draggingPhotoId === photo.id ? "dragging" : ""}`}
                   draggable
                   onDragStart={(e) => {
                     setDraggingPhotoId(photo.id);
@@ -205,6 +264,40 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                     <div className="card-badges-top">
                       <div className="badge-group">
                         <span className={`mini-badge ${isRaw ? "raw" : ""}`}>{fmt}</span>
+                        {isBurstStack && burstId && (
+                          <button
+                            type="button"
+                            className="mini-badge burst-stack-pill"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onToggleExpandBurst(burstId);
+                            }}
+                            title="点击展开查看同组全部相似连拍"
+                          >
+                            🎞️ 连拍 ×{burstMembers.length}
+                          </button>
+                        )}
+                        {isExpandedBurstMember && burstId && (
+                          <button
+                            type="button"
+                            className="mini-badge burst-member-pill"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onToggleExpandBurst(burstId);
+                            }}
+                            title="点击收起该连拍组"
+                          >
+                            🎞️ 收起连拍
+                          </button>
+                        )}
+                        {cullStatus === "pick" && <span className="mini-badge cull-pick">✓ 精选</span>}
+                        {cullStatus === "reject" && <span className="mini-badge cull-reject">✕ 淘汰</span>}
+                        {photo.is_burst_best && <span className="mini-badge cull-best">★ Best</span>}
+                        {rejectReasons.length > 0 && (
+                          <span className="mini-badge warn">
+                            {REJECT_REASON_LABELS[rejectReasons[0]] || `⚠️ ${rejectReasons[0]}`}
+                          </span>
+                        )}
                         {card.engine === "agent_ps" && (
                           <span className="mini-badge ps">Ps 引擎 B{card.psdPath ? " · .psd" : ""}</span>
                         )}
@@ -223,13 +316,49 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                           e.stopPropagation();
                           onToggleBatchCheck(card.key);
                         }}
-                        title="勾选加入批量导出"
+                        title="勾选加入对比或批量导出"
                       >
                         {isChecked ? "✓" : ""}
                       </div>
                     </div>
 
                     <div className="card-hover-actions">
+                      {isBurstStack && burstMembers.length >= 2 && (
+                        <button
+                          className="card-action-btn burst-compare-btn"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onCompareCards(pickCompareSubset(burstMembers, 4));
+                          }}
+                          title="同屏并排对比该组最佳连拍 (支持 E 键 100% 盯眼)"
+                        >
+                          ◧ 对比本组
+                        </button>
+                      )}
+                      {onUpdateCullStatus && (
+                        <>
+                          <button
+                            className={`card-action-btn ${cullStatus === "pick" ? "pick-active" : ""}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onUpdateCullStatus(photo.id, cullStatus === "pick" ? "unreviewed" : "pick");
+                            }}
+                            title="标记为精选 (快捷键 P)"
+                          >
+                            ✓ 精选
+                          </button>
+                          <button
+                            className={`card-action-btn ${cullStatus === "reject" ? "reject-active" : ""}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onUpdateCullStatus(photo.id, cullStatus === "reject" ? "unreviewed" : "reject");
+                            }}
+                            title="标记为淘汰 (快捷键 X)"
+                          >
+                            ✕ 淘汰
+                          </button>
+                        </>
+                      )}
                       <button
                         className="card-action-btn"
                         onClick={(e) => {
@@ -237,7 +366,7 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                           onDoubleClickCard(card);
                         }}
                       >
-                        ◧ 滑动对比
+                        ◧ 对比
                       </button>
                       <button
                         className="card-action-btn danger"
@@ -260,7 +389,13 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                       <span className="card-preset-pill">{presetLabel}</span>
                     </div>
                     <div className="card-row-2">
-                      <span>{photo.category}</span>
+                      <span>
+                        {photo.category}
+                        {typeof photo.sharpness_score === "number" && photo.sharpness_score > 0
+                          ? ` · 锐度 ${Math.round(photo.sharpness_score)}`
+                          : ""}
+                        {eyeText ? ` · ${eyeText}` : ""}
+                      </span>
                       <span>
                         {photo.exif_taken_at.slice(0, 10)} · {photo.width}×{photo.height}
                       </span>

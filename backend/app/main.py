@@ -5,22 +5,34 @@ from __future__ import annotations
 import inspect
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import AsyncIterator
+from typing import Any, AsyncIterator, Callable
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 from app.api import (
+    auth_router,
     config_router,
+    culling_router,
     grading_router,
     photos_router,
     search_router,
     system_router,
     workspace_router,
 )
+from app.api.auth import AUTH_COOKIE_NAME, extract_request_token
+from app.auth import AuthError, LocalAuthStore, SupabaseAuthService
 from app.core import get_backend_root
 from app.runtime import AppRuntime
+
+_PUBLIC_API_PATHS = {
+    "/api/health",
+    "/api/auth/verify",
+    "/api/auth/offline-status",
+    "/api/auth/offline-resume",
+    "/api/auth/pair/exchange",
+}
 
 
 def create_app(
@@ -28,12 +40,22 @@ def create_app(
     library_root: Path | str | None = None,
     enable_watcher: bool = True,
     defer_init: bool = False,
+    require_auth: bool = True,
+    auth_db_path: Path | str | None = None,
+    supabase_url: str | None = None,
+    jwks_fetcher: Callable[[str], dict[str, Any]] | None = None,
 ) -> FastAPI:
     """创建并装配完整的 PixelFlow Studio 后端 FastAPI 应用。"""
     runtime = AppRuntime(
         library_root=library_root,
         enable_watcher=enable_watcher,
         defer_init=defer_init,
+    )
+    auth_store = LocalAuthStore(db_path=auth_db_path)
+    auth_service = SupabaseAuthService(
+        auth_store,
+        supabase_url=supabase_url,
+        jwks_fetcher=jwks_fetcher,
     )
 
     @asynccontextmanager
@@ -46,11 +68,13 @@ def create_app(
 
     app = FastAPI(
         title="PixelFlow Studio Backend",
-        version="0.1.9",
+        version="0.2.0",
         description="本地智能分类与双引擎 AI 修图工作台后端服务",
         lifespan=lifespan,
     )
     app.state.runtime = runtime
+    app.state.auth_service = auth_service
+    app.state.require_auth = require_auth
 
     cors_kwargs: dict[str, object] = {
         "allow_origins": [
@@ -79,6 +103,36 @@ def create_app(
         "allow_methods": ["*"],
         "allow_headers": ["*"],
     }
+    @app.middleware("http")
+    async def auth_middleware(request, call_next):
+        request.state.user = None
+        if request.method == "OPTIONS":
+            return await call_next(request)
+        path = request.url.path
+        if path == "/api/auth/offline-resume" and app.state.require_auth:
+            xff = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+            peer = xff or (request.client.host if request.client else "")
+            if peer not in {"127.0.0.1", "::1", "localhost", "testclient"}:
+                return JSONResponse(
+                    status_code=403,
+                    content={"detail": "局域网远端设备禁止恢复桌面离线会话，请使用扫码或 6 位配对码登录"},
+                )
+        if not path.startswith("/api") or path in _PUBLIC_API_PATHS:
+            return await call_next(request)
+
+        token = extract_request_token(request)
+        if app.state.require_auth:
+            try:
+                request.state.user = auth_service.authenticate_request_token(token)
+            except AuthError as exc:
+                return JSONResponse(status_code=401, content={"detail": str(exc)})
+        elif token:
+            try:
+                request.state.user = auth_service.authenticate_request_token(token)
+            except AuthError:
+                request.state.user = None
+        return await call_next(request)
+
     if "allow_private_network" in inspect.signature(CORSMiddleware.__init__).parameters:
         cors_kwargs["allow_private_network"] = True
     else:
@@ -91,15 +145,31 @@ def create_app(
 
     app.add_middleware(CORSMiddleware, **cors_kwargs)
 
+    app.include_router(auth_router)
     app.include_router(system_router)
     app.include_router(workspace_router)
     app.include_router(photos_router)
+    app.include_router(culling_router)
     app.include_router(grading_router)
     app.include_router(search_router)
     app.include_router(config_router)
 
     @app.websocket("/ws/events")
     async def websocket_events(websocket: WebSocket) -> None:
+        if app.state.require_auth:
+            auth_header = websocket.headers.get("authorization") or ""
+            bearer = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
+            token = (
+                bearer
+                or websocket.query_params.get("token")
+                or websocket.cookies.get(AUTH_COOKIE_NAME)
+            )
+            try:
+                auth_service.authenticate_request_token(token)
+            except AuthError:
+                await websocket.close(code=4401, reason="Unauthorized")
+                return
+
         await runtime.event_bus.connect(websocket)
         try:
             await websocket.send_json({"type": "ws.connected", "payload": {"library_root": str(runtime.library_root)}})

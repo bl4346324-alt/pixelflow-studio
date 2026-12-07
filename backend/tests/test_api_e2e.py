@@ -58,7 +58,12 @@ def test_full_backend_api_and_websocket_e2e(tmp_path: Path) -> None:
     shot_src = drop_source / "Screenshot_2026.png"
     _write_sample_screenshot(shot_src)
 
-    app = create_app(library_root=library_root, enable_watcher=False)
+    app = create_app(
+        library_root=library_root,
+        enable_watcher=False,
+        require_auth=False,
+        auth_db_path=tmp_path / "local_auth.db",
+    )
     with TestClient(app) as client:
         # 1. 健康检查与 FR-300 环境自检
         health = client.get("/api/health")
@@ -283,7 +288,12 @@ def test_dual_engine_renders_and_delete_endpoints(tmp_path: Path) -> None:
     src = drop_source / "IMG_DUAL.JPG"
     _write_sample_sunset_exif(src)
 
-    app = create_app(library_root=library_root, enable_watcher=False)
+    app = create_app(
+        library_root=library_root,
+        enable_watcher=False,
+        require_auth=False,
+        auth_db_path=tmp_path / "local_auth.db",
+    )
 
     class _FakePsRunner:
         def execute_jsx(self, jsx_path: Path, *, host_app_path: str | None, timeout_seconds: float):
@@ -377,7 +387,12 @@ def test_agent_config_and_gui_takeover_simulator_endpoints(tmp_path: Path) -> No
     src = drop_source / "IMG_AGENT.JPG"
     _write_sample_sunset_exif(src)
 
-    app = create_app(library_root=library_root, enable_watcher=False)
+    app = create_app(
+        library_root=library_root,
+        enable_watcher=False,
+        require_auth=False,
+        auth_db_path=tmp_path / "local_auth.db",
+    )
     with TestClient(app) as client:
         imp = client.post(
             "/api/workspace/import-paths",

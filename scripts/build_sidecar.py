@@ -39,6 +39,8 @@ HIDDEN_IMPORTS: tuple[str, ...] = (
     "exifread",
     "multipart",
     "python_multipart",
+    "jwt",
+    "jwt.algorithms",
 )
 
 COLLECT_SUBMODULES: tuple[str, ...] = (
@@ -52,6 +54,7 @@ COLLECT_ALL_PACKAGES: tuple[str, ...] = (
     "pillow_heif",
     "onnxruntime",
     "tokenizers",
+    "cryptography",
 )
 
 

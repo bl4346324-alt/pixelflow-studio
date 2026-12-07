@@ -20,13 +20,17 @@ class FaceDetection:
     bbox_norm: tuple[float, float, float, float]  # (x, y, w, h) in [0, 1]
     area_ratio: float
     confidence: float
+    landmarks_norm: list[list[float]] | None = None  # [right_eye, left_eye, nose, right_mouth, left_mouth]
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "bbox_norm": list(self.bbox_norm),
             "area_ratio": round(self.area_ratio, 6),
             "confidence": round(self.confidence, 4),
         }
+        if self.landmarks_norm is not None:
+            payload["landmarks_norm"] = self.landmarks_norm
+        return payload
 
 
 class YuNetFaceDetector:
@@ -106,11 +110,21 @@ class YuNetFaceDetector:
             by = max(0.0, min(1.0, fy / dh))
             bw = max(0.0, min(1.0 - bx, fw / dw))
             bh = max(0.0, min(1.0 - by, fh / dh))
+            landmarks: list[list[float]] | None = None
+            if len(row) >= 14:
+                landmarks = [
+                    [
+                        round(max(0.0, min(1.0, float(row[idx]) / dw)), 5),
+                        round(max(0.0, min(1.0, float(row[idx + 1]) / dh)), 5),
+                    ]
+                    for idx in (4, 6, 8, 10, 12)
+                ]
             results.append(
                 FaceDetection(
                     bbox_norm=(bx, by, bw, bh),
                     area_ratio=area_ratio,
                     confidence=score,
+                    landmarks_norm=landmarks,
                 )
             )
         results.sort(key=lambda d: d.area_ratio, reverse=True)

@@ -20,6 +20,8 @@ SIGLIP_FILES: list[tuple[str, str]] = [
     ("tokenizer_config.json", "tokenizer_config.json"),
     ("preprocessor_config.json", "preprocessor_config.json"),
 ]
+OCEC_FILENAME = "ocec_c.onnx"
+OCEC_URL = "https://github.com/PINTO0309/OCEC/releases/download/onnx/ocec_c.onnx"
 
 
 def download_yunet() -> None:
@@ -55,9 +57,27 @@ def download_siglip2() -> None:
         print(f"[done] {dst.relative_to(ROOT)} ({dst.stat().st_size / 1024 / 1024:.2f} MB)")
 
 
+def download_eye_state() -> None:
+    dst = MODELS_DIR / OCEC_FILENAME
+    if dst.is_file() and dst.stat().st_size > 100_000:
+        print(f"[skip] {dst.relative_to(ROOT)} ({dst.stat().st_size / 1024:.1f} KB)")
+        return
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_suffix(".onnx.tmp")
+    print(f"[download] {OCEC_URL} -> {dst.relative_to(ROOT)}")
+    with httpx.stream("GET", OCEC_URL, follow_redirects=True, timeout=120) as resp:
+        resp.raise_for_status()
+        with tmp.open("wb") as fh:
+            for chunk in resp.iter_bytes(65536):
+                fh.write(chunk)
+    tmp.replace(dst)
+    print(f"[done] {dst.relative_to(ROOT)} ({dst.stat().st_size / 1024:.1f} KB)")
+
+
 def main() -> int:
     download_yunet()
     download_siglip2()
+    download_eye_state()
     print("All offline models ready.")
     return 0
 
