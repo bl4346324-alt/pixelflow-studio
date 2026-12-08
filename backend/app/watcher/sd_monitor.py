@@ -272,32 +272,105 @@ class Win32VolumeBackend(Protocol):
     def get_storage_bus_type(self, drive_letter: str) -> int | None: ...
 
 
+def _bind_kernel32(kernel32: Any) -> Any:
+    """为独立的 kernel32 WinDLL 实例显式绑定 64 位安全的 argtypes 与 restype。"""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32.GetLogicalDrives.argtypes = []
+    kernel32.GetLogicalDrives.restype = wintypes.DWORD
+
+    kernel32.GetDriveTypeW.argtypes = [wintypes.LPCWSTR]
+    kernel32.GetDriveTypeW.restype = wintypes.UINT
+
+    kernel32.GetVolumeInformationW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.LPWSTR,
+        wintypes.DWORD,
+        wintypes.LPDWORD,
+        wintypes.LPDWORD,
+        wintypes.LPDWORD,
+        wintypes.LPWSTR,
+        wintypes.DWORD,
+    ]
+    kernel32.GetVolumeInformationW.restype = wintypes.BOOL
+
+    kernel32.GetDiskFreeSpaceExW.argtypes = [
+        wintypes.LPCWSTR,
+        ctypes.POINTER(ctypes.c_uint64),
+        ctypes.POINTER(ctypes.c_uint64),
+        ctypes.POINTER(ctypes.c_uint64),
+    ]
+    kernel32.GetDiskFreeSpaceExW.restype = wintypes.BOOL
+
+    kernel32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+
+    kernel32.DeviceIoControl.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.LPDWORD,
+        wintypes.LPVOID,
+    ]
+    kernel32.DeviceIoControl.restype = wintypes.BOOL
+
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    return kernel32
+
+
 class _CtypesWin32Backend:
-    """纯标准库 ctypes 调用 kernel32.dll 实现零依赖 Windows 卷枚举。"""
+    """纯标准库 ctypes 调用独立 kernel32 WinDLL 实例实现零依赖 Windows 卷枚举。"""
+
+    def __init__(self, kernel32: Any | None = None) -> None:
+        self._injected_kernel32 = kernel32
+        self._bound_kernel32: Any | None = None
+
+    def _get_kernel32(self) -> Any:
+        if self._bound_kernel32 is None:
+            import ctypes
+
+            raw = (
+                self._injected_kernel32
+                if self._injected_kernel32 is not None
+                else ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+            )
+            self._bound_kernel32 = _bind_kernel32(raw)
+        return self._bound_kernel32
 
     def get_system_drive(self) -> str:
         return (os.environ.get("SystemDrive") or "C:").rstrip("\\/").upper()
 
     def get_logical_drives(self) -> int:
-        import ctypes
-
-        return int(ctypes.windll.kernel32.GetLogicalDrives())  # type: ignore[attr-defined]
+        return int(self._get_kernel32().GetLogicalDrives())
 
     def get_drive_type(self, root_path: str) -> int:
-        import ctypes
-
-        return int(ctypes.windll.kernel32.GetDriveTypeW(ctypes.c_wchar_p(root_path)))  # type: ignore[attr-defined]
+        return int(self._get_kernel32().GetDriveTypeW(root_path))
 
     def get_volume_information(self, root_path: str) -> tuple[str, int, str] | None:
         import ctypes
+        from ctypes import wintypes
 
         vol_buf = ctypes.create_unicode_buffer(261)
         fs_buf = ctypes.create_unicode_buffer(261)
-        serial = ctypes.c_uint32(0)
-        max_comp = ctypes.c_uint32(0)
-        flags = ctypes.c_uint32(0)
-        ok = ctypes.windll.kernel32.GetVolumeInformationW(  # type: ignore[attr-defined]
-            ctypes.c_wchar_p(root_path),
+        serial = wintypes.DWORD(0)
+        max_comp = wintypes.DWORD(0)
+        flags = wintypes.DWORD(0)
+        ok = self._get_kernel32().GetVolumeInformationW(
+            root_path,
             vol_buf,
             261,
             ctypes.byref(serial),
@@ -316,8 +389,8 @@ class _CtypesWin32Backend:
         free_avail = ctypes.c_uint64(0)
         total_bytes = ctypes.c_uint64(0)
         total_free = ctypes.c_uint64(0)
-        ok = ctypes.windll.kernel32.GetDiskFreeSpaceExW(  # type: ignore[attr-defined]
-            ctypes.c_wchar_p(root_path),
+        ok = self._get_kernel32().GetDiskFreeSpaceExW(
+            root_path,
             ctypes.byref(free_avail),
             ctypes.byref(total_bytes),
             ctypes.byref(total_free),
@@ -328,6 +401,7 @@ class _CtypesWin32Backend:
 
     def get_storage_bus_type(self, drive_letter: str) -> int | None:
         import ctypes
+        from ctypes import wintypes
 
         # STORAGE_PROPERTY_QUERY: PropertyId=0 (StorageDeviceProperty), QueryType=0 (PropertyStandardQuery)
         class _StoragePropertyQuery(ctypes.Structure):
@@ -354,31 +428,31 @@ class _CtypesWin32Backend:
                 ("RawDeviceProperties", ctypes.c_ubyte * 512),
             ]
 
-        GENERIC_READ = 0x80000000
         FILE_SHARE_READ = 0x00000001
         FILE_SHARE_WRITE = 0x00000002
         OPEN_EXISTING = 3
         INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
         IOCTL_STORAGE_QUERY_PROPERTY = 0x002D1400
 
-        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        kernel32 = self._get_kernel32()
         clean_drive = drive_letter.rstrip(":\\/")
         dev_path = f"\\\\.\\{clean_drive}:"
+        # 元数据总线属性查询仅需 dwDesiredAccess=0，避免非管理员桌面账户被 ERROR_ACCESS_DENIED 拒绝
         handle = kernel32.CreateFileW(
-            ctypes.c_wchar_p(dev_path),
-            GENERIC_READ,
+            dev_path,
+            0,
             FILE_SHARE_READ | FILE_SHARE_WRITE,
             None,
             OPEN_EXISTING,
             0,
             None,
         )
-        if handle == INVALID_HANDLE_VALUE or not handle:
+        if not handle or handle == INVALID_HANDLE_VALUE:
             return None
         try:
             query = _StoragePropertyQuery(0, 0)
             out_desc = _StorageDeviceDescriptor()
-            bytes_ret = ctypes.c_uint32(0)
+            bytes_ret = wintypes.DWORD(0)
             ok = kernel32.DeviceIoControl(
                 handle,
                 IOCTL_STORAGE_QUERY_PROPERTY,
@@ -506,6 +580,7 @@ class _QueuedScan:
     volume: RemovableVolume
     force_rehash: bool
     job_id: str
+    workspace_epoch: int
 
 
 class SdImportService:
@@ -520,6 +595,7 @@ class SdImportService:
         self.probe: VolumeProbe = probe or build_default_volume_probe()
 
         self._lock = threading.RLock()
+        self._execution_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._cancel_event = threading.Event()
         self._wake_event = threading.Event()
@@ -527,6 +603,8 @@ class SdImportService:
 
         self._running = False
         self._workspace_ready = False
+        self._switching = False
+        self._workspace_epoch = 0
         self._known_volumes: dict[str, RemovableVolume] = {}
         self._auto_handled: dict[str, str] = {}
         self._active_job: SdImportJobState | None = None
@@ -552,12 +630,40 @@ class SdImportService:
         if changed and ready:
             self._wake_event.set()
 
+    def begin_workspace_switch(self) -> None:
+        """进入工作区切换门禁：中止活动/排队任务并等待工作线程彻底退出后才允许替换图库组件。"""
+        with self._lock:
+            self._switching = True
+            self._workspace_epoch += 1
+            self._cancel_event.set()
+            self._auto_handled.clear()
+            while True:
+                try:
+                    queued = self._job_queue.get_nowait()
+                except queue.Empty:
+                    break
+                else:
+                    if self._active_job is not None and self._active_job.job_id == queued.job_id:
+                        self._active_job.phase = "cancelled"
+                        self._active_job.finished_at = _utc_now_iso()
+                        self._last_job = self._active_job
+                        self._active_job = None
+                    self._job_queue.task_done()
+        self._job_queue.join()
+        self._execution_lock.acquire()
+
+    def end_workspace_switch(self) -> None:
+        """退出工作区切换门禁并唤醒监听线程重新评估已插卡。"""
+        with self._lock:
+            self._switching = False
+        if self._execution_lock.locked():
+            self._execution_lock.release()
+        self._wake_event.set()
+
     def on_workspace_switched(self) -> None:
         """工作区切换时安全中止活动任务并重置挂载触发状态，确保新图库可独立接入已插卡。"""
-        self.cancel_active_job(wait=True, timeout=3.0)
-        with self._lock:
-            self._auto_handled.clear()
-        self._wake_event.set()
+        self.begin_workspace_switch()
+        self.end_workspace_switch()
 
     def notify_config_updated(self) -> None:
         """配置更新后唤醒监听线程重新评估已挂载存储卡。"""
@@ -622,11 +728,9 @@ class SdImportService:
         self._running = False
 
     def list_current_volumes(self) -> list[RemovableVolume]:
+        """只读查询当前挂载的外部卷，不修改 `_known_volumes` 与插拔事件状态机。"""
         cfg = self.runtime.config.sd_auto_import
-        vols = self.probe.list_volumes(include_non_removable_usb=cfg.include_non_removable_usb)
-        with self._lock:
-            self._known_volumes = {str(v.mount_path): v for v in vols}
-        return vols
+        return self.probe.list_volumes(include_non_removable_usb=cfg.include_non_removable_usb)
 
     def get_status(self) -> dict[str, Any]:
         cfg = self.runtime.config.sd_auto_import
@@ -750,16 +854,33 @@ class SdImportService:
             started_at=_utc_now_iso(),
         )
         with self._lock:
+            if self._switching:
+                raise RuntimeError("图库工作区正在切换中，请稍后再试")
+            if not self._workspace_ready:
+                raise RuntimeError("请先完成账号登录与图库目录绑定后再执行 SD 卡导入")
+            if self._active_job is not None and self._active_job.phase in {"scanning", "importing", "culling"}:
+                raise RuntimeError("当前已有正在进行的 SD 卡导入任务，请等待完成或先取消")
             self._cancel_event.clear()
             self._active_job = job
             self._auto_handled[str(volume.mount_path)] = volume.card_fingerprint
-        self._ensure_worker_started()
+            epoch = self._workspace_epoch
+            self._ensure_worker_started()
+            self._job_queue.put(
+                _QueuedScan(
+                    volume=volume,
+                    force_rehash=force_rehash,
+                    job_id=job_id,
+                    workspace_epoch=epoch,
+                )
+            )
         self._emit("sd.import_progress", job.to_dict())
-        self._job_queue.put(_QueuedScan(volume=volume, force_rehash=force_rehash, job_id=job_id))
         return job
 
     def poll_once(self) -> None:
         """执行一次挂载卷对比、拔卡清理与自动导入判定（可供单元测试直接同步驱动）。"""
+        with self._lock:
+            if self._switching:
+                return
         cfg = self.runtime.config.sd_auto_import
         vols = self.probe.list_volumes(include_non_removable_usb=cfg.include_non_removable_usb)
         current_map = {str(v.mount_path): v for v in vols}
@@ -768,6 +889,8 @@ class SdImportService:
         newly_detected: list[RemovableVolume] = []
 
         with self._lock:
+            if self._switching:
+                return
             for prev_path, prev_vol in list(self._known_volumes.items()):
                 if prev_path not in current_map:
                     removed.append(prev_vol)
@@ -818,6 +941,8 @@ class SdImportService:
         # 对新插入（或刚满足就绪条件但尚未处理）的卷触发自动流水线
         for path_key, vol in current_map.items():
             with self._lock:
+                if self._switching or not self._workspace_ready:
+                    return
                 if path_key in self._auto_handled:
                     continue
                 busy = self._active_job is not None and self._active_job.phase in {
@@ -843,7 +968,11 @@ class SdImportService:
                 self._record_overlap_error(vol)
                 continue
 
-            self._enqueue_volume(vol, force_rehash=False)
+            try:
+                self._enqueue_volume(vol, force_rehash=False)
+            except RuntimeError:
+                # 并发触发或工作区切换时已有活动任务，本轮安全跳过
+                continue
 
     def _record_overlap_error(self, volume: RemovableVolume) -> SdImportJobState:
         job = SdImportJobState(
@@ -887,7 +1016,16 @@ class SdImportService:
             except queue.Empty:
                 continue
             try:
-                self._execute_scan_job(task)
+                with self._execution_lock:
+                    with self._lock:
+                        stale = self._switching or task.workspace_epoch != self._workspace_epoch
+                        if stale and self._active_job and self._active_job.job_id == task.job_id:
+                            self._active_job.phase = "cancelled"
+                            self._active_job.finished_at = _utc_now_iso()
+                            self._last_job = self._active_job
+                            self._active_job = None
+                    if not stale:
+                        self._execute_scan_job(task)
             except Exception as exc:  # pragma: no cover
                 logger.exception("SD import job failed unexpectedly: %s", exc)
             finally:

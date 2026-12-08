@@ -140,6 +140,7 @@ def logout_current_session(request: Request, response: Response) -> dict[str, An
     user = getattr(request.state, "user", None)
     auth_service.store.revoke_active_sessions(user.user_id if user is not None else None)
     runtime.sd_service.set_workspace_ready(False)
+    runtime.sd_service.cancel_active_job(wait=True, timeout=3.0)
     response.delete_cookie(AUTH_COOKIE_NAME)
     return {"logged_out": True}
 

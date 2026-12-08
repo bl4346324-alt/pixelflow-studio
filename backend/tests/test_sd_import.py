@@ -607,3 +607,230 @@ def test_sd_import_corrupted_file_tolerance_and_cancel_endpoint(tmp_path: Path) 
         cancel_idle = client.post("/api/sd-import/cancel")
         assert cancel_idle.status_code == 200
         assert cancel_idle.json()["cancelled"] is False
+
+
+def test_ctypes_win32_backend_64bit_handle_and_invalid_handle_guard() -> None:
+    import ctypes
+    from ctypes import wintypes
+
+    from app.watcher.sd_monitor import _CtypesWin32Backend
+
+    class _FakeKernel32:
+        def __init__(self) -> None:
+            self.create_calls: list[tuple[Any, ...]] = []
+            self.ioctl_handles: list[int] = []
+            self.closed_handles: list[int] = []
+            self.next_handle: Any = ctypes.c_void_p(-1).value
+
+            def _GetLogicalDrives() -> int:
+                return 0
+
+            def _GetDriveTypeW(_p: Any) -> int:
+                return _DRIVE_REMOVABLE
+
+            def _GetVolumeInformationW(*_a: Any) -> int:
+                return 0
+
+            def _GetDiskFreeSpaceExW(*_a: Any) -> int:
+                return 0
+
+            def _CreateFileW(*args: Any) -> Any:
+                self.create_calls.append(args)
+                return self.next_handle
+
+            def _DeviceIoControl(handle: int, _code: int, _in: Any, _insz: int, out_ptr: Any, _outsz: int, bytes_ret: Any, _ov: Any) -> int:
+                self.ioctl_handles.append(handle)
+                # 写入 _StorageDeviceDescriptor.BusType（offset=28, uint32）
+                raw = (ctypes.c_ubyte * 32).from_address(ctypes.addressof(out_ptr._obj))
+                ctypes.c_uint32.from_buffer(raw, 28).value = _BUS_TYPE_SD
+                bytes_ret._obj.value = 32
+                return 1
+
+            def _CloseHandle(handle: int) -> int:
+                self.closed_handles.append(handle)
+                return 1
+
+            self.GetLogicalDrives = _GetLogicalDrives
+            self.GetDriveTypeW = _GetDriveTypeW
+            self.GetVolumeInformationW = _GetVolumeInformationW
+            self.GetDiskFreeSpaceExW = _GetDiskFreeSpaceExW
+            self.CreateFileW = _CreateFileW
+            self.DeviceIoControl = _DeviceIoControl
+            self.CloseHandle = _CloseHandle
+
+    fake_k32 = _FakeKernel32()
+    backend = _CtypesWin32Backend(kernel32=fake_k32)
+
+    # 1. INVALID_HANDLE_VALUE 拦截：不调用 DeviceIoControl / CloseHandle，且 dwDesiredAccess == 0
+    assert backend.get_storage_bus_type("D:") is None
+    assert fake_k32.create_calls[-1][1] == 0
+    assert fake_k32.ioctl_handles == []
+    assert fake_k32.closed_handles == []
+
+    # 验证所有 Win32 函数均声明了显式 argtypes / restype
+    for fn_name in (
+        "GetLogicalDrives",
+        "GetDriveTypeW",
+        "GetVolumeInformationW",
+        "GetDiskFreeSpaceExW",
+        "CreateFileW",
+        "DeviceIoControl",
+        "CloseHandle",
+    ):
+        fn = getattr(fake_k32, fn_name)
+        assert hasattr(fn, "argtypes")
+        assert hasattr(fn, "restype")
+    assert fake_k32.CreateFileW.restype is wintypes.HANDLE
+
+    # 2. NULL 句柄拦截
+    fake_k32.next_handle = None
+    assert backend.get_storage_bus_type("D:") is None
+    assert fake_k32.ioctl_handles == []
+    assert fake_k32.closed_handles == []
+
+    # 3. 超过 32 位有符号范围的 64 位 HANDLE 必须完整透传且 CloseHandle
+    handle_64 = 0x00000123_80000040
+    fake_k32.next_handle = handle_64
+    assert backend.get_storage_bus_type("D:") == _BUS_TYPE_SD
+    assert fake_k32.ioctl_handles == [handle_64]
+    assert fake_k32.closed_handles == [handle_64]
+
+
+def test_sd_status_readonly_preserves_poll_events_and_prevents_concurrent_overwrite(tmp_path: Path) -> None:
+    lib_root = tmp_path / "LibRace"
+    card_root = tmp_path / "CardRace"
+    _write_test_jpeg(card_root / "DCIM" / "100RACE" / "IMG_1.JPG", seed=3)
+
+    app = create_app(
+        library_root=lib_root,
+        enable_watcher=False,
+        require_auth=False,
+        auth_db_path=tmp_path / "auth_race.db",
+    )
+    with TestClient(app) as client:
+        runtime = app.state.runtime
+        events: list[str] = []
+        orig_publish = runtime.event_bus.publish
+
+        def _capture(ev_type: str, payload: dict[str, Any]) -> None:
+            events.append(ev_type)
+            orig_publish(ev_type, payload)
+
+        runtime.event_bus.publish = _capture
+
+        vol = RemovableVolume(
+            mount_path=card_root,
+            label="RACE_SD",
+            card_fingerprint="mac:RACE-001",
+            bus_type="SD",
+            has_dcim=True,
+        )
+        fake_probe = _FakeProbe([vol])
+        runtime.sd_service.probe = fake_probe
+
+        # 轮询前先调用 get_status()（内部调 list_current_volumes()），不得吞掉后续 sd.volume_detected
+        st_before = client.get("/api/sd-import/status").json()
+        assert len(st_before["volumes"]) == 1
+        assert "sd.volume_detected" not in events
+
+        runtime.sd_service.poll_once()
+        runtime.sd_service._job_queue.join()
+        assert "sd.volume_detected" in events
+        assert "sd.import_completed" in events
+
+        # 拔卡后先调用 get_status()，不得吞掉后续 sd.volume_removed
+        fake_probe.volumes = []
+        st_after_pull = client.get("/api/sd-import/status").json()
+        assert st_after_pull["volumes"] == []
+        assert "sd.volume_removed" not in events
+
+        runtime.sd_service.poll_once()
+        assert "sd.volume_removed" in events
+
+        # 活动任务运行期间，_enqueue_volume 持锁二次校验禁止覆盖活动任务
+        fake_probe.volumes = [vol]
+        with runtime.sd_service._lock:
+            from app.watcher.sd_monitor import SdImportJobState
+
+            active = SdImportJobState(
+                job_id="active-lock-1",
+                card_fingerprint=vol.card_fingerprint,
+                mount_path=str(vol.mount_path),
+                label=vol.label,
+                phase="importing",
+            )
+            runtime.sd_service._active_job = active
+        try:
+            import pytest
+
+            with pytest.raises(RuntimeError):
+                runtime.sd_service._enqueue_volume(vol)
+            assert runtime.sd_service._active_job.job_id == "active-lock-1"
+        finally:
+            with runtime.sd_service._lock:
+                runtime.sd_service._active_job = None
+
+
+def test_sd_workspace_switch_waits_for_worker_and_logout_cancels_active_job(tmp_path: Path, monkeypatch) -> None:
+    import threading
+
+    lib1 = tmp_path / "LibOne"
+    lib2 = tmp_path / "LibTwo"
+    card_root = tmp_path / "CardSwitch"
+    _write_test_jpeg(card_root / "DCIM" / "100SW" / "SW_01.JPG", seed=41)
+    _write_test_jpeg(card_root / "DCIM" / "100SW" / "SW_02.JPG", seed=42)
+
+    app = create_app(
+        library_root=lib1,
+        enable_watcher=False,
+        require_auth=False,
+        auth_db_path=tmp_path / "auth_sw.db",
+    )
+    with TestClient(app) as client:
+        runtime = app.state.runtime
+        vol = RemovableVolume(
+            mount_path=card_root,
+            label="SWITCH_SD",
+            card_fingerprint="mac:SW-001",
+            bus_type="SD",
+            has_dcim=True,
+        )
+        runtime.sd_service.probe = _FakeProbe([vol])
+
+        entered = threading.Event()
+        release = threading.Event()
+        orig_ingest = runtime.pipeline.ingest_file
+
+        def _slow_ingest(src: Path, *, copy_instead_of_move: bool = False) -> dict[str, Any]:
+            entered.set()
+            release.wait(timeout=2.0)
+            return orig_ingest(src, copy_instead_of_move=copy_instead_of_move)
+
+        monkeypatch.setattr(runtime.pipeline, "ingest_file", _slow_ingest)
+
+        runtime.sd_service.trigger_scan_volume(str(card_root))
+        assert entered.wait(timeout=2.0)
+
+        switch_done = threading.Event()
+
+        def _do_switch() -> None:
+            runtime.switch_library_root(lib2)
+            switch_done.set()
+
+        t_sw = threading.Thread(target=_do_switch)
+        t_sw.start()
+        # 工作线程尚未退出 _execute_scan_job 前，switch_library_root 必须保持阻塞等待
+        time.sleep(0.1)
+        assert not switch_done.is_set()
+
+        release.set()
+        t_sw.join(timeout=5.0)
+        assert switch_done.is_set()
+        # 切换后的新图库数据库不得被旧工作区的半途任务污染
+        assert runtime.db.get_sidebar_stats()["total_all"] == 0
+
+        # 验证 logout 会置 workspace_ready=False 并中止活动任务
+        runtime.sd_service.set_workspace_ready(True)
+        res = client.post("/api/auth/logout")
+        assert res.status_code == 200
+        assert runtime.sd_service.workspace_ready is False

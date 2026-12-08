@@ -148,12 +148,15 @@ class AppRuntime:
 
     def switch_library_root(self, new_root: Path | str, *, start_watcher: bool | None = None) -> WorkspacePaths:
         self.watcher.stop()
-        self.sd_service.on_workspace_switched()
-        self._init_workspace_components(Path(new_root).expanduser().resolve())
-        should_watch = self.enable_watcher if start_watcher is None else start_watcher
-        if should_watch:
-            self.watcher.start()
-        return self.paths
+        self.sd_service.begin_workspace_switch()
+        try:
+            self._init_workspace_components(Path(new_root).expanduser().resolve())
+            should_watch = self.enable_watcher if start_watcher is None else start_watcher
+            if should_watch:
+                self.watcher.start()
+            return self.paths
+        finally:
+            self.sd_service.end_workspace_switch()
 
     async def startup(self) -> None:
         if not self._initialized:
