@@ -622,6 +622,43 @@ export const api = {
       method: "POST",
     });
   },
+
+  ignoreSdDevice(payload: {
+    card_fingerprint: string;
+    label?: string;
+    device_model?: string;
+  }): Promise<{ config: SdImportConfig; status: SdImportStatusResponse }> {
+    return requestJson("/api/sd-import/ignore", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  unignoreSdDevice(
+    cardFingerprint: string
+  ): Promise<{ config: SdImportConfig; status: SdImportStatusResponse }> {
+    return requestJson("/api/sd-import/unignore", {
+      method: "POST",
+      body: JSON.stringify({ card_fingerprint: cardFingerprint }),
+    });
+  },
+
+  triggerDirectoryScan(payload: {
+    directory_path: string;
+    force_rehash?: boolean;
+    run_culling?: boolean;
+  }): Promise<{ job: SdImportJobState }> {
+    return requestJson("/api/sd-import/scan-directory", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  pickSdDirectory(): Promise<{ path: string | null; cancelled: boolean }> {
+    return requestJson("/api/sd-import/pick-directory", {
+      method: "POST",
+    });
+  },
 };
 
 export function connectEventsWs(onEvent: (evt: { type: string; payload: Record<string, unknown> }) => void): () => void {

@@ -11,6 +11,7 @@ from typing import Any
 import cv2
 import jwt
 import numpy as np
+import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi.testclient import TestClient
 from PIL import Image
@@ -834,3 +835,404 @@ def test_sd_workspace_switch_waits_for_worker_and_logout_cancels_active_job(tmp_
         res = client.post("/api/auth/logout")
         assert res.status_code == 200
         assert runtime.sd_service.workspace_ready is False
+
+
+def test_macos_ssd_protection_blocks_ssd_without_false_positive_on_usbc_reader(tmp_path: Path) -> None:
+    volumes_root = tmp_path / "VolumesMac"
+    apfs_ssd = volumes_root / "APFS_SSD"
+    exfat_ssd = volumes_root / "T7_EXFAT"
+    usbc_reader = volumes_root / "USBC_READER"
+    sd_reader = volumes_root / "SD_READER"
+    for v in (apfs_ssd, exfat_ssd, usbc_reader, sd_reader):
+        (v / "DCIM" / "100TEST").mkdir(parents=True)
+
+    _write_test_jpeg(apfs_ssd / "DCIM" / "100TEST" / "APFS_1.JPG", seed=1)
+    _write_test_jpeg(exfat_ssd / "DCIM" / "100TEST" / "SSD_1.JPG", seed=2)
+    _write_test_jpeg(usbc_reader / "DCIM" / "100TEST" / "USBC_1.JPG", seed=3)
+    _write_test_jpeg(sd_reader / "DCIM" / "100TEST" / "SD_1.JPG", seed=4)
+
+    plist_map: dict[str, dict[str, Any]] = {
+        "APFS_SSD": {
+            "MountPoint": str(apfs_ssd),
+            "VolumeName": "APFS_SSD",
+            "VolumeUUID": "UUID-APFS-SSD",
+            "BusProtocol": "USB",
+            "MediaName": "Samsung Portable SSD T7",
+            "FilesystemType": "apfs",
+            "Internal": False,
+            "RemovableMedia": False,
+            "SolidState": True,
+        },
+        "T7_EXFAT": {
+            "MountPoint": str(exfat_ssd),
+            "VolumeName": "T7_EXFAT",
+            "VolumeUUID": "UUID-EXFAT-SSD",
+            "BusProtocol": "USB",
+            "MediaName": "Samsung Portable SSD T7",
+            "FilesystemType": "exfat",
+            "Internal": False,
+            "RemovableMedia": False,
+            "SolidState": True,
+        },
+        "USBC_READER": {
+            "MountPoint": str(usbc_reader),
+            "VolumeName": "USBC_READER",
+            "VolumeUUID": "UUID-USBC-READER",
+            "BusProtocol": "USB",
+            "MediaName": "Generic USB3.0 Mass Storage",
+            "FilesystemType": "exfat",
+            "Internal": False,
+            "RemovableMedia": False,
+        },
+        "SD_READER": {
+            "MountPoint": str(sd_reader),
+            "VolumeName": "SD_READER",
+            "VolumeUUID": "UUID-SD-READER",
+            "BusProtocol": "SD",
+            "MediaName": "Apple SDXC Reader",
+            "FilesystemType": "exfat",
+            "Internal": False,
+            "RemovableMedia": True,
+        },
+    }
+
+    lib_root = tmp_path / "MacSsdLib"
+    app = create_app(
+        library_root=lib_root,
+        enable_watcher=False,
+        require_auth=False,
+        auth_db_path=tmp_path / "auth_mac_ssd.db",
+    )
+    with TestClient(app) as client:
+        runtime = app.state.runtime
+        runtime.sd_service.probe = DarwinVolumeProbe(
+            volumes_root=volumes_root,
+            diskutil_runner=lambda p: plist_map.get(p.name, {}),
+        )
+
+        st = client.get("/api/sd-import/status").json()
+        by_label = {v["label"]: v for v in st["volumes"]}
+        assert by_label["APFS_SSD"]["auto_eligible"] is False
+        assert by_label["APFS_SSD"]["auto_block_reason"] == "non_camera_fs"
+        assert by_label["T7_EXFAT"]["auto_eligible"] is False
+        assert by_label["T7_EXFAT"]["auto_block_reason"] == "suspected_ssd"
+        assert by_label["USBC_READER"]["auto_eligible"] is True
+        assert by_label["USBC_READER"]["auto_block_reason"] is None
+        assert by_label["SD_READER"]["auto_eligible"] is True
+        assert by_label["SD_READER"]["auto_block_reason"] is None
+
+        # poll_once 连续执行 2 轮（每轮串行消费一个符合条件的设备），仅 USBC_READER 与 SD_READER 自动入库
+        runtime.sd_service.poll_once()
+        runtime.sd_service._job_queue.join()
+        runtime.sd_service.poll_once()
+        runtime.sd_service._job_queue.join()
+
+        photos = client.get("/api/photos").json()["items"]
+        imported_names = {Path(p["original_path"]).name for p in photos}
+        assert imported_names == {"USBC_1.JPG", "SD_1.JPG"}
+
+        # 被自动拦截的 SSD 仍支持手动点击导入放行
+        manual_res = client.post("/api/sd-import/scan", json={"mount_path": str(exfat_ssd)})
+        assert manual_res.status_code == 200
+        runtime.sd_service._job_queue.join()
+        photos_after = client.get("/api/photos").json()["items"]
+        assert {Path(p["original_path"]).name for p in photos_after} == {"USBC_1.JPG", "SD_1.JPG", "SSD_1.JPG"}
+
+
+def test_windows_descriptor_parsing_bounds_and_ssd_filtering(tmp_path: Path) -> None:
+    from app.watcher.sd_monitor import _parse_storage_descriptor
+
+    # 越界偏移防护：偏移超出声明长度或缓冲总长时必须安全返回空串不抛异常
+    raw_buf = bytearray(80)
+    raw_buf[40:48] = b"Samsung\x00"
+    raw_buf[48:64] = b"Portable SSD T7\x00"
+    bus_ok, rem_ok, model_ok = _parse_storage_descriptor(
+        bytes(raw_buf),
+        declared_size=80,
+        bus_type=_BUS_TYPE_USB,
+        removable_media_byte=0,
+        vendor_offset=40,
+        product_offset=48,
+    )
+    assert bus_ok == _BUS_TYPE_USB
+    assert rem_ok is False
+    assert model_ok == "Samsung Portable SSD T7"
+
+    _, _, model_oob = _parse_storage_descriptor(
+        bytes(raw_buf),
+        declared_size=44,  # 截断于 product_offset 之前
+        bus_type=_BUS_TYPE_USB,
+        removable_media_byte=1,
+        vendor_offset=40,
+        product_offset=999,
+    )
+    assert model_oob == "Sams"
+
+    class _MockWinSsdBackend:
+        def get_system_drive(self) -> str:
+            return "C:"
+
+        def get_logical_drives(self) -> int:
+            # D: NTFS 移动硬盘, E: FixedUSB exFAT SSD (RemovableMedia=0), F: Removable FAT32 读卡器
+            return (1 << 3) | (1 << 4) | (1 << 5)
+
+        def get_drive_type(self, root_path: str) -> int:
+            if root_path.startswith("E:"):
+                return _DRIVE_FIXED
+            return _DRIVE_REMOVABLE
+
+        def get_volume_information(self, root_path: str) -> tuple[str, int, str] | None:
+            if root_path.startswith("D:"):
+                return ("WIN_NTFS_HDD", 0x10101010, "NTFS")
+            if root_path.startswith("E:"):
+                return ("WIN_EXFAT_SSD", 0x20202020, "exFAT")
+            return ("CAM_FAT32_SD", 0x30303030, "FAT32")
+
+        def get_disk_free_space(self, root_path: str) -> tuple[int, int] | None:
+            del root_path
+            return (128_000_000_000, 90_000_000_000)
+
+        def get_storage_bus_type(self, drive_letter: str) -> int | None:
+            return self.get_storage_descriptor(drive_letter)[0]
+
+        def get_storage_descriptor(self, drive_letter: str) -> tuple[int | None, bool | None, str]:
+            if drive_letter == "D:":
+                return (_BUS_TYPE_USB, False, "WD My Passport")
+            if drive_letter == "E:":
+                return (_BUS_TYPE_USB, False, "Samsung Portable SSD T7")
+            return (_BUS_TYPE_SD, True, "Realtek SD Reader")
+
+    import app.watcher.sd_monitor as sd_mod
+
+    orig_has_cam = sd_mod.has_camera_directory
+    sd_mod.has_camera_directory = lambda _p: True
+    try:
+        probe = WindowsVolumeProbe(backend=_MockWinSsdBackend())
+        vols = probe.list_volumes(include_non_removable_usb=True)
+        from app.core.config import SdImportConfig
+        from app.watcher import evaluate_auto_block_reason
+
+        cfg = SdImportConfig(include_non_removable_usb=True)
+        reasons = {v.label: evaluate_auto_block_reason(v, cfg) for v in vols}
+        assert reasons["WIN_NTFS_HDD"] == "non_camera_fs"
+        assert reasons["WIN_EXFAT_SSD"] == "suspected_ssd"
+        assert reasons["CAM_FAT32_SD"] is None
+    finally:
+        sd_mod.has_camera_directory = orig_has_cam
+
+
+def test_sd_ignore_list_persistence_and_unignore_recovery(tmp_path: Path) -> None:
+    lib_root = tmp_path / "LibIgnore"
+    card_root = tmp_path / "CardIgnore"
+    _write_test_jpeg(card_root / "DCIM" / "100IG" / "IG_01.JPG", seed=5)
+
+    vol = RemovableVolume(
+        mount_path=card_root,
+        label="MY_SSD",
+        card_fingerprint="mac:IGNORE-FP-1",
+        bus_type="USB",
+        has_dcim=True,
+        fs_type="exfat",
+        device_model="External Backup",
+    )
+
+    app1 = create_app(
+        library_root=lib_root,
+        enable_watcher=False,
+        require_auth=False,
+        auth_db_path=tmp_path / "auth_ig.db",
+    )
+    with TestClient(app1) as client1:
+        app1.state.runtime.sd_service.probe = _FakeProbe([vol])
+        ig_res = client1.post(
+            "/api/sd-import/ignore",
+            json={
+                "card_fingerprint": vol.card_fingerprint,
+                "label": vol.label,
+                "device_model": vol.device_model,
+            },
+        )
+        assert ig_res.status_code == 200
+        assert ig_res.json()["volumes"][0]["is_ignored"] if "volumes" in ig_res.json() else True
+        st1 = ig_res.json()["status"]
+        assert st1["volumes"][0]["is_ignored"] is True
+        assert st1["volumes"][0]["auto_eligible"] is False
+        assert st1["volumes"][0]["auto_block_reason"] == "ignored_device"
+
+    # 重建应用实例（从 .pixelflow/config.yaml 重载配置），忽略名单必须持久化生效
+    app2 = create_app(
+        library_root=lib_root,
+        enable_watcher=False,
+        require_auth=False,
+        auth_db_path=tmp_path / "auth_ig2.db",
+    )
+    with TestClient(app2) as client2:
+        runtime2 = app2.state.runtime
+        runtime2.sd_service.probe = _FakeProbe([vol])
+        runtime2.sd_service.poll_once()
+        runtime2.sd_service._job_queue.join()
+        assert client2.get("/api/photos").json()["total"] == 0
+
+        # 取消忽略后恢复自动识别并入库
+        unig_res = client2.post(
+            "/api/sd-import/unignore",
+            json={"card_fingerprint": vol.card_fingerprint},
+        )
+        assert unig_res.status_code == 200
+        assert unig_res.json()["status"]["volumes"][0]["auto_eligible"] is True
+
+        runtime2.sd_service.poll_once()
+        runtime2.sd_service._job_queue.join()
+        assert client2.get("/api/photos").json()["total"] == 1
+
+
+def test_manual_directory_scan_dedup_culling_boundaries_and_pick_directory(tmp_path: Path, monkeypatch) -> None:
+    lib_root = tmp_path / "LibDirScan"
+    src_dir = tmp_path / "ManualShootDir"
+    dup_dir = tmp_path / "AnotherBackupDir"
+    not_a_dir_file = tmp_path / "single_file.jpg"
+    _write_test_jpeg(not_a_dir_file, seed=7)
+
+    # 连拍 3 张 + 常规 1 张（其中第 2 张最清晰）
+    src_bytes: dict[Path, bytes] = {}
+    for idx, sharp in enumerate((False, True, False), start=1):
+        p = src_dir / "Day1" / f"BURST_{idx:02d}.JPG"
+        src_bytes[p] = _write_test_jpeg(
+            p,
+            taken_at=f"2026:12:08 17:00:0{idx}",
+            sharp=sharp,
+            seed=12,
+        )
+    p_extra = src_dir / "Day1" / "EXTRA_04.JPG"
+    src_bytes[p_extra] = _write_test_jpeg(p_extra, taken_at="2026:12:08 17:10:00", sharp=True, seed=31)
+
+    # 在另一备份目录放置同内容副本用于验证跨目录二级 MD5 去重
+    dup_dir.mkdir(parents=True)
+    shutil.copy2(src_dir / "Day1" / "EXTRA_04.JPG", dup_dir / "BACKUP_COPY.JPG")
+
+    # 1. 未就绪门禁测试（require_auth=True 未登录返回 409）
+    locked_app = create_app(
+        library_root=lib_root,
+        enable_watcher=False,
+        require_auth=True,
+        auth_db_path=tmp_path / "auth_locked_dir.db",
+    )
+    with TestClient(locked_app) as locked_client:
+        with pytest.raises(RuntimeError):
+            locked_app.state.runtime.sd_service.trigger_scan_directory(str(src_dir))
+        assert locked_client  # silence unused
+
+    # 2. 完整流程 + 边界测试
+    app = create_app(
+        library_root=lib_root,
+        enable_watcher=False,
+        require_auth=False,
+        auth_db_path=tmp_path / "auth_dir.db",
+    )
+    with TestClient(app) as client:
+        runtime = app.state.runtime
+
+        # 不存在目录 -> 404
+        assert client.post("/api/sd-import/scan-directory", json={"directory_path": str(tmp_path / "MissingDir")}).status_code == 404
+        # 传文件而非目录 -> 400
+        assert client.post("/api/sd-import/scan-directory", json={"directory_path": str(not_a_dir_file)}).status_code == 400
+        # 与图库父子包含 -> 400
+        assert client.post("/api/sd-import/scan-directory", json={"directory_path": str(lib_root)}).status_code == 400
+        assert client.post("/api/sd-import/scan-directory", json={"directory_path": str(tmp_path)}).status_code == 400
+
+        # 权限拒绝 -> 403
+        orig_iterdir = Path.iterdir
+
+        def _deny_iterdir(self_p: Path):
+            if self_p.resolve() == dup_dir.resolve():
+                raise PermissionError("Access denied")
+            return orig_iterdir(self_p)
+
+        monkeypatch.setattr(Path, "iterdir", _deny_iterdir)
+        assert client.post("/api/sd-import/scan-directory", json={"directory_path": str(dup_dir)}).status_code == 403
+        monkeypatch.setattr(Path, "iterdir", orig_iterdir)
+
+        # 正常导入并跑完 AI 初筛与连拍聚类
+        scan1 = client.post("/api/sd-import/scan-directory", json={"directory_path": str(src_dir)})
+        assert scan1.status_code == 200
+        runtime.sd_service._job_queue.join()
+        st1 = client.get("/api/sd-import/status").json()
+        last1 = st1["last_job"]
+        assert last1["phase"] == "completed"
+        assert last1["ingested_count"] == 4
+        assert last1["culling_summary"]["culling"]["burst_groups"] >= 1
+        assert runtime.sd_service._auto_handled == {}  # 不污染物理卡自动挂载状态机
+
+        # 源目录文件 100% 只读无修改
+        for p, raw in src_bytes.items():
+            assert p.read_bytes() == raw
+
+        groups = client.get("/api/culling/groups").json()["groups"]
+        bursts = [g for g in groups if g["kind"] == "burst"]
+        assert len(bursts) >= 1
+        assert "BURST_02.JPG" in bursts[0]["best_photo"]["original_path"]
+
+        # 二次扫描同一目录：命中一级快速索引，compute_file_md5 零调用
+        import app.watcher.archiver as archiver_mod
+
+        md5_calls = 0
+        orig_md5 = archiver_mod.compute_file_md5
+
+        def _spy_md5(path: Path) -> str:
+            nonlocal md5_calls
+            md5_calls += 1
+            return orig_md5(path)
+
+        monkeypatch.setattr(archiver_mod, "compute_file_md5", _spy_md5)
+        scan2 = client.post("/api/sd-import/scan-directory", json={"directory_path": str(src_dir)})
+        assert scan2.status_code == 200
+        runtime.sd_service._job_queue.join()
+        st2 = client.get("/api/sd-import/status").json()
+        assert st2["last_job"]["ingested_count"] == 0
+        assert st2["last_job"]["duplicate_count"] == 4
+        assert md5_calls == 0
+
+        # 跨目录同内容文件必须由二级 MD5 兜底去重
+        monkeypatch.setattr(archiver_mod, "compute_file_md5", orig_md5)
+        scan3 = client.post("/api/sd-import/scan-directory", json={"directory_path": str(dup_dir)})
+        assert scan3.status_code == 200
+        runtime.sd_service._job_queue.join()
+        st3 = client.get("/api/sd-import/status").json()
+        assert st3["last_job"]["ingested_count"] == 0
+        assert st3["last_job"]["duplicate_count"] == 1
+
+        # 并发冲突 -> 409
+        from app.watcher.sd_monitor import SdImportJobState
+
+        with runtime.sd_service._lock:
+            runtime.sd_service._active_job = SdImportJobState(
+                job_id="busy-dir-1",
+                card_fingerprint="dir:busy",
+                mount_path=str(src_dir),
+                label="busy",
+                phase="importing",
+            )
+        try:
+            assert client.post("/api/sd-import/scan-directory", json={"directory_path": str(src_dir)}).status_code == 409
+        finally:
+            with runtime.sd_service._lock:
+                runtime.sd_service._active_job = None
+
+        # pick-directory 鉴权与取消/选中返回契约
+        import app.api.sd_import as sd_api_mod
+
+        remote_res = client.post(
+            "/api/sd-import/pick-directory",
+            headers={"x-forwarded-for": "192.168.1.88"},
+        )
+        assert remote_res.status_code == 403
+
+        monkeypatch.setattr(sd_api_mod, "_run_native_directory_picker", lambda: None)
+        cancel_pick = client.post("/api/sd-import/pick-directory")
+        assert cancel_pick.status_code == 200
+        assert cancel_pick.json() == {"path": None, "cancelled": True}
+
+        monkeypatch.setattr(sd_api_mod, "_run_native_directory_picker", lambda: "/Volumes/SSD/Shoot")
+        ok_pick = client.post("/api/sd-import/pick-directory")
+        assert ok_pick.status_code == 200
+        assert ok_pick.json() == {"path": "/Volumes/SSD/Shoot", "cancelled": False}

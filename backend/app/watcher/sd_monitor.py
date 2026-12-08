@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, Callable, Literal, Protocol
 from watchdog.events import FileSystemEvent, FileSystemEventHandler
 from watchdog.observers import Observer
 
+from app.core.config import SdImportConfig
 from app.culling import run_culling_pipeline
 
 from .metadata import is_supported_image
@@ -46,12 +47,59 @@ _IGNORED_DIR_NAMES = {
 }
 
 _EXCLUDED_MACOS_FS = {"smbfs", "nfs", "afpfs", "webdav", "cifs"}
+_NON_CAMERA_FS_TYPES = frozenset({"apfs", "ntfs", "hfs", "hfs+", "refs"})
+_SSD_MODEL_KEYWORDS = (
+    "portable ssd",
+    "extreme ssd",
+    "nvme",
+    "t5",
+    "t7",
+    "t9",
+    "my passport ssd",
+    "ssd ",
+)
 
 _DRIVE_REMOVABLE = 2
 _DRIVE_FIXED = 3
 _BUS_TYPE_USB = 0x07
 _BUS_TYPE_SD = 0x0C
 _BUS_TYPE_MMC = 0x0D
+
+
+def _normalize_fs_type(raw: str) -> str:
+    low = (raw or "").strip().lower()
+    if not low:
+        return ""
+    if "apfs" in low:
+        return "apfs"
+    if "ntfs" in low:
+        return "ntfs"
+    if "hfs" in low or "mac os extended" in low:
+        return "hfs"
+    if "refs" in low:
+        return "refs"
+    if "exfat" in low:
+        return "exfat"
+    if "ms-dos" in low or "msdos" in low:
+        return "msdos"
+    if "fat32" in low or low == "fat" or "vfat" in low:
+        return "fat32"
+    return low
+
+
+def _join_unique_model(*parts: str) -> str:
+    cleaned: list[str] = []
+    for raw in parts:
+        val = " ".join((raw or "").strip().split())
+        if not val:
+            continue
+        if any(val.lower() == existing.lower() or val.lower() in existing.lower() for existing in cleaned):
+            continue
+        if cleaned and cleaned[-1].lower() in val.lower():
+            cleaned[-1] = val
+        else:
+            cleaned.append(val)
+    return " ".join(cleaned)
 
 
 def _utc_now_iso() -> str:
@@ -83,11 +131,15 @@ class RemovableVolume:
     mount_path: Path
     label: str
     card_fingerprint: str
-    bus_type: str  # "SD" | "USB" | "Removable" | "FixedUSB"
+    bus_type: str  # "SD" | "USB" | "Removable" | "FixedUSB" | "Folder"
     has_dcim: bool
     total_bytes: int | None = None
     free_bytes: int | None = None
     permission_denied: bool = False
+    fs_type: str = ""
+    is_removable_media: bool = True
+    is_solid_state: bool | None = None
+    device_model: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -99,7 +151,38 @@ class RemovableVolume:
             "total_bytes": self.total_bytes,
             "free_bytes": self.free_bytes,
             "permission_denied": self.permission_denied,
+            "fs_type": self.fs_type,
+            "is_removable_media": self.is_removable_media,
+            "is_solid_state": self.is_solid_state,
+            "device_model": self.device_model,
         }
+
+
+def evaluate_auto_block_reason(
+    vol: RemovableVolume,
+    cfg: SdImportConfig,
+    *,
+    overlapping: bool = False,
+) -> str | None:
+    """评估存储卷是否应跳过自动触发导入（手动点击仍可按安全底线放行）。"""
+    ignored_fps = {item.card_fingerprint for item in cfg.ignored_devices}
+    if vol.card_fingerprint in ignored_fps:
+        return "ignored_device"
+    if vol.permission_denied:
+        return "permission_denied"
+    if overlapping:
+        return "self_overlap"
+    if (vol.fs_type or "").lower() in _NON_CAMERA_FS_TYPES:
+        return "non_camera_fs"
+    if vol.bus_type != "SD" and not vol.is_removable_media:
+        if vol.is_solid_state is True or vol.bus_type == "FixedUSB":
+            return "suspected_ssd"
+        model_low = (vol.device_model or "").lower()
+        if any(kw in model_low for kw in _SSD_MODEL_KEYWORDS) or model_low.endswith("ssd"):
+            return "suspected_ssd"
+    if cfg.scan_scope == "dcim_only" and not vol.has_dcim:
+        return "no_dcim"
+    return None
 
 
 @dataclass
@@ -187,20 +270,29 @@ class DarwinVolumeProbe:
 
             bus_protocol = str(info.get("BusProtocol") or "")
             virtual_or_phys = str(info.get("VirtualOrPhysical") or "")
-            fs_type = str(info.get("FilesystemType") or info.get("FilesystemName") or "").lower()
+            raw_fs = str(info.get("FilesystemType") or info.get("FilesystemName") or "")
+            fs_type = _normalize_fs_type(raw_fs)
 
             if bus_protocol.lower() == "disk image" or virtual_or_phys.lower() == "virtual":
                 continue
             if fs_type in _EXCLUDED_MACOS_FS:
                 continue
 
-            is_removable = bool(
+            is_removable_device = bool(
                 info.get("RemovableMediaOrExternalDevice")
                 or info.get("RemovableMedia")
                 or (info.get("Internal") is False)
             )
-            if not is_removable:
+            if not is_removable_device:
                 continue
+
+            is_removable_media = bool(info["RemovableMedia"]) if "RemovableMedia" in info else True
+            raw_ssd = info.get("SolidState")
+            is_solid_state = raw_ssd if isinstance(raw_ssd, bool) else None
+            device_model = _join_unique_model(
+                str(info.get("MediaName") or ""),
+                str(info.get("IORegistryEntryName") or ""),
+            )
 
             bus_hint = " ".join(
                 str(info.get(k) or "")
@@ -251,6 +343,10 @@ class DarwinVolumeProbe:
                     total_bytes=int(total_bytes) if total_bytes is not None else None,
                     free_bytes=int(free_bytes) if free_bytes is not None else None,
                     permission_denied=perm_denied,
+                    fs_type=fs_type,
+                    is_removable_media=is_removable_media,
+                    is_solid_state=is_solid_state,
+                    device_model=device_model,
                 )
             )
         return volumes
@@ -270,6 +366,33 @@ class Win32VolumeBackend(Protocol):
     def get_disk_free_space(self, root_path: str) -> tuple[int, int] | None: ...
 
     def get_storage_bus_type(self, drive_letter: str) -> int | None: ...
+
+    def get_storage_descriptor(self, drive_letter: str) -> tuple[int | None, bool | None, str]: ...
+
+
+def _parse_storage_descriptor(
+    raw_bytes: bytes,
+    *,
+    declared_size: int,
+    bus_type: int,
+    removable_media_byte: int,
+    vendor_offset: int,
+    product_offset: int,
+) -> tuple[int | None, bool | None, str]:
+    """安全解析 Windows STORAGE_DEVICE_DESCRIPTOR 变长厂商/型号字符串（严格校验偏移边界）。"""
+    limit = min(len(raw_bytes), declared_size) if declared_size > 0 else len(raw_bytes)
+
+    def _extract_cstr(offset: int) -> str:
+        if offset <= 0 or offset >= limit:
+            return ""
+        end = raw_bytes.find(b"\x00", offset, limit)
+        slice_bytes = raw_bytes[offset : (end if end != -1 else limit)]
+        return " ".join(slice_bytes.decode("ascii", errors="ignore").strip().split())
+
+    vendor = _extract_cstr(vendor_offset)
+    product = _extract_cstr(product_offset)
+    device_model = _join_unique_model(vendor, product)
+    return (int(bus_type), bool(removable_media_byte), device_model)
 
 
 def _bind_kernel32(kernel32: Any) -> Any:
@@ -399,7 +522,7 @@ class _CtypesWin32Backend:
             return None
         return (int(total_bytes.value), int(free_avail.value))
 
-    def get_storage_bus_type(self, drive_letter: str) -> int | None:
+    def get_storage_descriptor(self, drive_letter: str) -> tuple[int | None, bool | None, str]:
         import ctypes
         from ctypes import wintypes
 
@@ -448,7 +571,7 @@ class _CtypesWin32Backend:
             None,
         )
         if not handle or handle == INVALID_HANDLE_VALUE:
-            return None
+            return (None, None, "")
         try:
             query = _StoragePropertyQuery(0, 0)
             out_desc = _StorageDeviceDescriptor()
@@ -464,10 +587,21 @@ class _CtypesWin32Backend:
                 None,
             )
             if not ok:
-                return None
-            return int(out_desc.BusType)
+                return (None, None, "")
+            return _parse_storage_descriptor(
+                bytes(out_desc),
+                declared_size=int(out_desc.Size),
+                bus_type=int(out_desc.BusType),
+                removable_media_byte=int(out_desc.RemovableMedia),
+                vendor_offset=int(out_desc.VendorIdOffset),
+                product_offset=int(out_desc.ProductIdOffset),
+            )
         finally:
             kernel32.CloseHandle(handle)
+
+    def get_storage_bus_type(self, drive_letter: str) -> int | None:
+        bus_type, _, _ = self.get_storage_descriptor(drive_letter)
+        return bus_type
 
 
 class WindowsVolumeProbe:
@@ -493,7 +627,11 @@ class WindowsVolumeProbe:
             if dtype not in (_DRIVE_REMOVABLE, _DRIVE_FIXED):
                 continue
 
-            raw_bus = self._backend.get_storage_bus_type(drive_letter)
+            if hasattr(self._backend, "get_storage_descriptor"):
+                raw_bus, desc_removable, device_model = self._backend.get_storage_descriptor(drive_letter)
+            else:
+                raw_bus = self._backend.get_storage_bus_type(drive_letter)
+                desc_removable, device_model = None, ""
             if dtype == _DRIVE_FIXED:
                 if raw_bus in (_BUS_TYPE_SD, _BUS_TYPE_MMC):
                     bus_type = "SD"
@@ -514,6 +652,10 @@ class WindowsVolumeProbe:
                 # 读卡器空卡槽（无卡介质）
                 continue
             vol_name, serial, fs_name = vol_info
+            fs_type = _normalize_fs_type(fs_name)
+            is_removable_media = (
+                desc_removable if desc_removable is not None else (dtype == _DRIVE_REMOVABLE)
+            )
 
             space = self._backend.get_disk_free_space(root_str)
             total_bytes, free_bytes = space if space is not None else (None, None)
@@ -545,6 +687,10 @@ class WindowsVolumeProbe:
                     total_bytes=total_bytes,
                     free_bytes=free_bytes,
                     permission_denied=perm_denied,
+                    fs_type=fs_type,
+                    is_removable_media=is_removable_media,
+                    is_solid_state=None,
+                    device_model=device_model,
                 )
             )
         return volumes
@@ -581,6 +727,7 @@ class _QueuedScan:
     force_rehash: bool
     job_id: str
     workspace_epoch: int
+    run_culling_override: bool | None = None
 
 
 class SdImportService:
@@ -665,6 +812,13 @@ class SdImportService:
         self.begin_workspace_switch()
         self.end_workspace_switch()
 
+    def clear_auto_handled_for_fingerprint(self, card_fingerprint: str) -> None:
+        """清除指定设备指纹的已处理记忆（用于取消忽略后恢复自动识别）。"""
+        with self._lock:
+            to_remove = [k for k, v in self._auto_handled.items() if v == card_fingerprint]
+            for k in to_remove:
+                self._auto_handled.pop(k, None)
+
     def notify_config_updated(self) -> None:
         """配置更新后唤醒监听线程重新评估已挂载存储卡。"""
         self._wake_event.set()
@@ -735,6 +889,20 @@ class SdImportService:
     def get_status(self) -> dict[str, Any]:
         cfg = self.runtime.config.sd_auto_import
         vols = self.list_current_volumes()
+        ignored_fps = {item.card_fingerprint for item in cfg.ignored_devices}
+        annotated_vols: list[dict[str, Any]] = []
+        for vol in vols:
+            reason = evaluate_auto_block_reason(
+                vol,
+                cfg,
+                overlapping=self._is_overlapping_with_library(vol.mount_path),
+            )
+            item = vol.to_dict()
+            item["is_ignored"] = vol.card_fingerprint in ignored_fps
+            item["auto_block_reason"] = reason
+            item["auto_eligible"] = reason is None
+            annotated_vols.append(item)
+
         with self._lock:
             return {
                 "enabled": cfg.enabled,
@@ -745,7 +913,7 @@ class SdImportService:
                     MACOS_REMOVABLE_VOLUMES_URI if platform.system() == "Darwin" else None
                 ),
                 "config": cfg.model_dump(mode="json"),
-                "volumes": [v.to_dict() for v in vols],
+                "volumes": annotated_vols,
                 "active_job": self._active_job.to_dict() if self._active_job else None,
                 "last_job": self._last_job.to_dict() if self._last_job else None,
             }
@@ -789,6 +957,58 @@ class SdImportService:
             raise PermissionError(job.error_message or "没有访问可移动宗卷的权限")
 
         job = self._enqueue_volume(target, force_rehash=force_rehash)
+        if wait:
+            self._wait_job_done(job.job_id)
+            with self._lock:
+                if self._last_job and self._last_job.job_id == job.job_id:
+                    return self._last_job
+        return job
+
+    def trigger_scan_directory(
+        self,
+        directory_path: str,
+        *,
+        force_rehash: bool = False,
+        run_culling: bool = True,
+        wait: bool = False,
+    ) -> SdImportJobState:
+        """手动选定任意本地/外接目录执行只读拷贝、两级去重与 AI 初筛。"""
+        with self._lock:
+            if self._switching:
+                raise RuntimeError("图库工作区正在切换中，请稍后再试")
+            if not self._workspace_ready:
+                raise RuntimeError("请先完成账号登录与图库目录绑定后再执行目录导入")
+            if self._active_job is not None and self._active_job.phase in {"scanning", "importing", "culling"}:
+                raise RuntimeError("当前已有正在进行的 SD 卡或目录导入任务，请等待完成或先取消")
+
+        raw = (directory_path or "").strip()
+        if not raw:
+            raise ValueError("请输入或选择有效目录路径")
+        target_dir = Path(raw).expanduser().resolve()
+        if not target_dir.exists():
+            raise FileNotFoundError(f"目录不存在: {target_dir}")
+        if not target_dir.is_dir():
+            raise NotADirectoryError(f"所选路径不是文件夹: {target_dir}")
+        if self._is_overlapping_with_library(target_dir):
+            raise ValueError("所选目录与图库根目录存在包含关系，已禁止自导入")
+
+        # 第一层目录可读性预检，确保 macOS/系统无权限时即时返回 403
+        next(target_dir.iterdir(), None)
+
+        digest = hashlib.sha256(str(target_dir).encode("utf-8")).hexdigest()[:16]
+        virtual_vol = RemovableVolume(
+            mount_path=target_dir,
+            label=target_dir.name or str(target_dir),
+            card_fingerprint=f"dir:{digest}",
+            bus_type="Folder",
+            has_dcim=True,
+        )
+        job = self._enqueue_volume(
+            virtual_vol,
+            force_rehash=force_rehash,
+            run_culling=run_culling,
+            mark_auto_handled=False,
+        )
         if wait:
             self._wait_job_done(job.job_id)
             with self._lock:
@@ -843,7 +1063,14 @@ class SdImportService:
         self._emit("sd.import_failed", job.to_dict())
         return job
 
-    def _enqueue_volume(self, volume: RemovableVolume, *, force_rehash: bool = False) -> SdImportJobState:
+    def _enqueue_volume(
+        self,
+        volume: RemovableVolume,
+        *,
+        force_rehash: bool = False,
+        run_culling: bool | None = None,
+        mark_auto_handled: bool = True,
+    ) -> SdImportJobState:
         job_id = uuid.uuid4().hex[:12]
         job = SdImportJobState(
             job_id=job_id,
@@ -862,7 +1089,8 @@ class SdImportService:
                 raise RuntimeError("当前已有正在进行的 SD 卡导入任务，请等待完成或先取消")
             self._cancel_event.clear()
             self._active_job = job
-            self._auto_handled[str(volume.mount_path)] = volume.card_fingerprint
+            if mark_auto_handled:
+                self._auto_handled[str(volume.mount_path)] = volume.card_fingerprint
             epoch = self._workspace_epoch
             self._ensure_worker_started()
             self._job_queue.put(
@@ -871,6 +1099,7 @@ class SdImportService:
                     force_rehash=force_rehash,
                     job_id=job_id,
                     workspace_epoch=epoch,
+                    run_culling_override=run_culling,
                 )
             )
         self._emit("sd.import_progress", job.to_dict())
@@ -918,12 +1147,12 @@ class SdImportService:
                 reason = "workspace_not_ready"
             elif not cfg.enabled:
                 reason = "auto_import_disabled"
-            elif vol.permission_denied:
-                reason = "permission_denied"
-            elif cfg.scan_scope == "dcim_only" and not vol.has_dcim:
-                reason = "no_dcim"
-            elif self._is_overlapping_with_library(vol.mount_path):
-                reason = "self_overlap"
+            else:
+                reason = evaluate_auto_block_reason(
+                    vol,
+                    cfg,
+                    overlapping=self._is_overlapping_with_library(vol.mount_path),
+                )
 
             will_auto_start = reason is None
             self._emit(
@@ -953,19 +1182,25 @@ class SdImportService:
             if busy:
                 continue
 
-            if vol.permission_denied:
+            block_reason = evaluate_auto_block_reason(
+                vol,
+                cfg,
+                overlapping=self._is_overlapping_with_library(vol.mount_path),
+            )
+            if block_reason == "permission_denied":
                 with self._lock:
                     self._auto_handled[path_key] = vol.card_fingerprint
                 self._record_permission_denied(vol)
                 continue
 
-            if cfg.scan_scope == "dcim_only" and not vol.has_dcim:
-                continue
-
-            if self._is_overlapping_with_library(vol.mount_path):
+            if block_reason == "self_overlap":
                 with self._lock:
                     self._auto_handled[path_key] = vol.card_fingerprint
                 self._record_overlap_error(vol)
+                continue
+
+            if block_reason is not None:
+                # ignored_device / non_camera_fs / suspected_ssd / no_dcim 均静默跳过自动导入
                 continue
 
             try:
@@ -1184,9 +1419,14 @@ class SdImportService:
                 self._emit("sd.import_progress", job.to_dict())
                 last_emit_at = now_t
 
-        # 若已完整入库至少 1 张且配置开启自动初筛，即使中途取消或拔卡也对已入库子集执行连拍聚类
+        # 若已完整入库至少 1 张且开启初筛，即使中途取消或拔卡也对已入库子集执行连拍聚类
         cfg = self.runtime.config.sd_auto_import
-        if job.ingested_count > 0 and cfg.auto_culling_after_import and not perm_denied:
+        should_cull = (
+            cfg.auto_culling_after_import
+            if task.run_culling_override is None
+            else task.run_culling_override
+        )
+        if job.ingested_count > 0 and should_cull and not perm_denied:
             prev_phase = job.phase
             job.phase = "culling"
             job.current_file = "AI 初筛与连拍聚类..."

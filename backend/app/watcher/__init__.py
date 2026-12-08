@@ -22,6 +22,7 @@ from .sd_monitor import (
     VolumeProbe,
     Win32VolumeBackend,
     WindowsVolumeProbe,
+    evaluate_auto_block_reason,
     has_camera_directory,
 )
 from .service import LibraryWatcherService
@@ -44,6 +45,7 @@ __all__ = [
     "VolumeProbe",
     "Win32VolumeBackend",
     "WindowsVolumeProbe",
+    "evaluate_auto_block_reason",
     "extract_photo_metadata",
     "generate_webp_thumbnail",
     "has_camera_directory",

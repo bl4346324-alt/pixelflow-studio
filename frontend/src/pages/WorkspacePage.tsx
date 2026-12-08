@@ -116,6 +116,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   const [modalTreeOpen, setModalTreeOpen] = useState(false);
   const [modalServerOpen, setModalServerOpen] = useState(false);
   const [modalSdImportOpen, setModalSdImportOpen] = useState(false);
+  const [droppedSdDir, setDroppedSdDir] = useState<string | null>(null);
   const [serverEpoch, setServerEpoch] = useState(0);
   const [bridgeReadyCount, setBridgeReadyCount] = useState(0);
   const [connectionError, setConnectionError] = useState(false);
@@ -126,6 +127,8 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   const hasConnectedOnceRef = useRef(false);
   const isMobileViewportRef = useRef(isMobileViewport);
   isMobileViewportRef.current = isMobileViewport;
+  const modalSdImportOpenRef = useRef(modalSdImportOpen);
+  modalSdImportOpenRef.current = modalSdImportOpen;
 
   useEffect(() => {
     if (isMobileViewport) {
@@ -391,6 +394,11 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       .then(({ listen }) =>
         listen<string[]>("pixelflow://native-drop", async (event) => {
           if (!event.payload?.length) return;
+          if (modalSdImportOpenRef.current) {
+            setDroppedSdDir(event.payload[0]);
+            pushToast("已填入目录路径", `已选定：${event.payload[0]}，点击「导入并初筛」即可开始`, "info");
+            return;
+          }
           setIsScanning(true);
           try {
             const res = await api.importLocalPaths(event.payload, true);
@@ -1554,7 +1562,11 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       <SdImportModal
         open={modalSdImportOpen}
         status={sdStatus}
-        onClose={() => setModalSdImportOpen(false)}
+        externalDroppedDir={droppedSdDir}
+        onClose={() => {
+          setModalSdImportOpen(false);
+          setDroppedSdDir(null);
+        }}
         onRefresh={async () => {
           const fresh = await api.getSdImportStatus();
           setSdStatus(fresh);
@@ -1588,6 +1600,49 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
             setSdStatus(fresh);
           } catch (err) {
             pushToast("中止失败", String(err), "error");
+          }
+        }}
+        onIgnoreDevice={async (vol) => {
+          try {
+            const res = await api.ignoreSdDevice({
+              card_fingerprint: vol.card_fingerprint,
+              label: vol.label,
+              device_model: vol.device_model || "",
+            });
+            setSdStatus(res.status);
+            pushToast("已忽略设备", `后续插入「${vol.label}」将不会自动导入`, "info");
+          } catch (err) {
+            pushToast("忽略设备失败", String(err), "error");
+          }
+        }}
+        onUnignoreDevice={async (cardFingerprint) => {
+          try {
+            const res = await api.unignoreSdDevice(cardFingerprint);
+            setSdStatus(res.status);
+            pushToast("已恢复自动识别", "设备已移出忽略名单", "success");
+          } catch (err) {
+            pushToast("取消忽略失败", String(err), "error");
+          }
+        }}
+        onTriggerDirectoryScan={async (directoryPath, forceRehash) => {
+          try {
+            const res = await api.triggerDirectoryScan({
+              directory_path: directoryPath,
+              force_rehash: Boolean(forceRehash),
+              run_culling: true,
+            });
+            setSdStatus((prev) => (prev ? { ...prev, active_job: res.job } : prev));
+            pushToast("已启动手动目录导入与 AI 初筛", `正在扫描 ${res.job.label}`, "info");
+          } catch (err) {
+            pushToast("启动目录导入失败", String(err), "error");
+          }
+        }}
+        onPickDirectory={async () => {
+          try {
+            return await api.pickSdDirectory();
+          } catch (err) {
+            pushToast("打开系统目录选择框失败", String(err), "error");
+            return { path: null, cancelled: true };
           }
         }}
         onOpenSettingsUri={(uri) =>

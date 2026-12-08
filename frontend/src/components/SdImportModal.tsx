@@ -1,18 +1,24 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import type {
   SdImportConfig,
   SdImportJobState,
   SdImportStatusResponse,
+  SdVolumeInfo,
 } from "../types/pixelflow";
 
 interface SdImportModalProps {
   open: boolean;
   status: SdImportStatusResponse | null;
+  externalDroppedDir?: string | null;
   onClose: () => void;
   onRefresh: () => Promise<void>;
   onUpdateConfig: (patch: Partial<SdImportConfig>) => Promise<void>;
   onTriggerScan: (mountPath?: string, forceRehash?: boolean) => Promise<void>;
   onCancelScan: () => Promise<void>;
+  onIgnoreDevice: (vol: SdVolumeInfo) => Promise<void>;
+  onUnignoreDevice: (cardFingerprint: string) => Promise<void>;
+  onTriggerDirectoryScan: (directoryPath: string, forceRehash?: boolean) => Promise<void>;
+  onPickDirectory: () => Promise<{ path: string | null; cancelled: boolean }>;
   onOpenSettingsUri: (uri: string) => void;
 }
 
@@ -47,20 +53,55 @@ function getPhaseLabel(job: SdImportJobState): { text: string; pillClass: string
   }
 }
 
+function getBlockReasonBadge(reason: string | null | undefined): string | null {
+  switch (reason) {
+    case "ignored_device":
+      return "已忽略（不自动导入）";
+    case "non_camera_fs":
+      return "非相机文件系统（已跳过自动）";
+    case "suspected_ssd":
+      return "疑似固态硬盘（已跳过自动）";
+    case "no_dcim":
+      return "无 DCIM（已跳过自动）";
+    case "self_overlap":
+      return "与图库目录重叠";
+    case "permission_denied":
+      return "需授权访问";
+    default:
+      return null;
+  }
+}
+
 export const SdImportModal: React.FC<SdImportModalProps> = ({
   open,
   status,
+  externalDroppedDir = null,
   onClose,
   onRefresh,
   onUpdateConfig,
   onTriggerScan,
   onCancelScan,
+  onIgnoreDevice,
+  onUnignoreDevice,
+  onTriggerDirectoryScan,
+  onPickDirectory,
   onOpenSettingsUri,
 }) => {
   const [refreshing, setRefreshing] = useState(false);
   const [savingKey, setSavingKey] = useState<string | null>(null);
   const [scanningMount, setScanningMount] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
+  const [togglingIgnoreFp, setTogglingIgnoreFp] = useState<string | null>(null);
+
+  const [directoryInput, setDirectoryInput] = useState("");
+  const [pickingDir, setPickingDir] = useState(false);
+  const [scanningDir, setScanningDir] = useState(false);
+
+  useEffect(() => {
+    if (externalDroppedDir) {
+      setDirectoryInput(externalDroppedDir);
+    }
+  }, [externalDroppedDir]);
 
   if (!open) return null;
 
@@ -71,6 +112,7 @@ export const SdImportModal: React.FC<SdImportModalProps> = ({
     activeJob && ["scanning", "importing", "culling"].includes(activeJob.phase)
   );
   const volumes = status?.volumes || [];
+  const ignoredDevices = cfg?.ignored_devices || [];
   const platformLabel =
     status?.platform === "Darwin"
       ? "macOS"
@@ -102,7 +144,7 @@ export const SdImportModal: React.FC<SdImportModalProps> = ({
             <span>💾 SD 卡自动去重导入与 AI 初筛</span>
             <span className="mini-badge">{platformLabel} 宿主机监听</span>
             {status && (
-              <span className={`mini-badge`}>
+              <span className="mini-badge">
                 {status.workspace_ready ? "工作区就绪" : "等待绑定图库"}
               </span>
             )}
@@ -110,14 +152,14 @@ export const SdImportModal: React.FC<SdImportModalProps> = ({
           <button className="modal-close" onClick={onClose}>×</button>
         </div>
 
-        <div className="modal-body" style={{ maxHeight: "74vh", overflowY: "auto" }}>
+        <div className="modal-body" style={{ maxHeight: "76vh", overflowY: "auto" }}>
           {/* 1. 自动流水线策略配置 */}
           <div className="check-card" style={{ flexDirection: "column", alignItems: "stretch", gap: "10px" }}>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px" }}>
               <div>
-                <div style={{ fontSize: "13px", fontWeight: 600 }}>插卡自动去重导入</div>
+                <div style={{ fontSize: "13px", fontWeight: 600 }}>插卡自动去重导入（内置防 SSD 误扫）</div>
                 <div style={{ fontSize: "11.5px", color: "var(--text-secondary)" }}>
-                  检测到相机卡挂载后，自动在后台只读拷贝新增照片并按 MD5 + 卡指纹两级去重
+                  自动跳过 APFS/NTFS 磁盘、明确标识的非可移除固态硬盘与已忽略设备，仅对相机存储卡自动入库
                 </div>
               </div>
               <label className="switch">
@@ -328,11 +370,70 @@ export const SdImportModal: React.FC<SdImportModalProps> = ({
             </div>
           )}
 
-          {/* 3. 当前已识别的可移动设备列表 */}
+          {/* 3. 手动选定目录导入并初筛 */}
+          <div className="check-card" style={{ flexDirection: "column", alignItems: "stretch", gap: "8px" }}>
+            <div>
+              <div style={{ fontSize: "13px", fontWeight: 600 }}>📁 手动选定目录导入并初筛</div>
+              <div style={{ fontSize: "11.5px", color: "var(--text-muted)", marginTop: "2px" }}>
+                原目录只读拷贝 · 与 SD 卡共享两级去重（MD5 + 路径索引）与 AI 连拍聚类初筛，可作为读卡器/SSD 指定文件夹兜底入口
+              </div>
+            </div>
+            <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
+              <input
+                className="form-input"
+                style={{ flex: "1 1 260px" }}
+                value={directoryInput}
+                onChange={(e) => setDirectoryInput(e.target.value)}
+                placeholder="输入或选择目录路径，例如：/Volumes/SSD/2026-12-08"
+              />
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={pickingDir || scanningDir}
+                onClick={async () => {
+                  setPickingDir(true);
+                  try {
+                    const picked = await onPickDirectory();
+                    if (!picked.cancelled && picked.path) {
+                      setDirectoryInput(picked.path);
+                    }
+                  } finally {
+                    setPickingDir(false);
+                  }
+                }}
+              >
+                {pickingDir ? "选择中..." : "📂 浏览…"}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                disabled={
+                  !directoryInput.trim() ||
+                  isJobRunning ||
+                  scanningDir ||
+                  !status?.workspace_ready
+                }
+                onClick={async () => {
+                  const target = directoryInput.trim();
+                  if (!target) return;
+                  setScanningDir(true);
+                  try {
+                    await onTriggerDirectoryScan(target, false);
+                  } finally {
+                    setScanningDir(false);
+                  }
+                }}
+              >
+                {scanningDir ? "启动中..." : "导入并初筛"}
+              </button>
+            </div>
+          </div>
+
+          {/* 4. 当前已识别的可移动设备列表 */}
           <div className="check-card" style={{ flexDirection: "column", alignItems: "stretch", gap: "10px" }}>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
               <div style={{ fontSize: "13px", fontWeight: 600 }}>
-                已识别存储设备（{volumes.length}）
+                已识别外部存储设备（{volumes.length}）
               </div>
               <button
                 type="button"
@@ -353,88 +454,206 @@ export const SdImportModal: React.FC<SdImportModalProps> = ({
 
             {volumes.length === 0 ? (
               <div style={{ fontSize: "12px", color: "var(--text-muted)", padding: "8px 0" }}>
-                当前未检测到已插入的 SD 卡或可移动相机存储卷。插入后将自动按设置开始去重导入与 AI 初筛。
+                当前未检测到已插入的 SD 卡或外部可移动存储卷。插入后将按策略自动识别，也可使用上方「手动选定目录导入并初筛」。
               </div>
             ) : (
               <div style={{ display: "grid", gap: "8px" }}>
-                {volumes.map((vol) => (
+                {volumes.map((vol) => {
+                  const blockLabel = getBlockReasonBadge(vol.auto_block_reason);
+                  const isIgnored = Boolean(vol.is_ignored || vol.auto_block_reason === "ignored_device");
+                  const isOverlap = vol.auto_block_reason === "self_overlap";
+                  return (
+                    <div
+                      key={vol.card_fingerprint + vol.mount_path}
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: "12px",
+                        padding: "10px 12px",
+                        borderRadius: "8px",
+                        background: "var(--bg-app)",
+                        border: "1px solid var(--border-subtle)",
+                        flexWrap: "wrap",
+                      }}
+                    >
+                      <div style={{ minWidth: 0, flex: "1 1 240px" }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                          <span style={{ fontWeight: 600, fontSize: "13px" }}>{vol.label}</span>
+                          <span className="mini-badge">{vol.bus_type}</span>
+                          {vol.fs_type && (
+                            <span className="mini-badge">{vol.fs_type.toUpperCase()}</span>
+                          )}
+                          <span className="mini-badge">
+                            {vol.permission_denied
+                              ? "需授权访问"
+                              : vol.has_dcim
+                                ? "含相机目录 (DCIM)"
+                                : "普通卷"}
+                          </span>
+                          {blockLabel && (
+                            <span
+                              className="mini-badge"
+                              style={{
+                                background: isIgnored
+                                  ? "rgba(148, 163, 184, 0.16)"
+                                  : "rgba(245, 158, 11, 0.16)",
+                                color: isIgnored ? "#cbd5e1" : "#fbbf24",
+                              }}
+                            >
+                              {blockLabel}
+                            </span>
+                          )}
+                        </div>
+                        <div style={{ fontSize: "11px", color: "var(--text-muted)", marginTop: "4px", fontFamily: "var(--font-mono)" }}>
+                          {vol.mount_path}
+                          {vol.device_model ? ` · ${vol.device_model}` : ""}
+                          {vol.total_bytes ? ` · 可用 ${formatBytes(vol.free_bytes)} / ${formatBytes(vol.total_bytes)}` : ""}
+                        </div>
+                      </div>
+
+                      <div style={{ display: "flex", gap: "6px", alignItems: "center", flexWrap: "wrap" }}>
+                        {vol.permission_denied && status?.permission_settings_uri ? (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-primary"
+                            onClick={() => onOpenSettingsUri(status.permission_settings_uri!)}
+                          >
+                            授权可移动宗卷
+                          </button>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-primary"
+                              disabled={
+                                isOverlap ||
+                                isJobRunning ||
+                                scanningMount === vol.mount_path ||
+                                !status?.workspace_ready
+                              }
+                              onClick={async () => {
+                                setScanningMount(vol.mount_path);
+                                try {
+                                  await onTriggerScan(vol.mount_path, false);
+                                } finally {
+                                  setScanningMount(null);
+                                }
+                              }}
+                            >
+                              {scanningMount === vol.mount_path ? "启动中..." : "立即导入并初筛"}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              disabled={
+                                isOverlap ||
+                                isJobRunning ||
+                                scanningMount === vol.mount_path ||
+                                !status?.workspace_ready
+                              }
+                              title="忽略快速索引缓存，全量重新计算 MD5 校验导入"
+                              onClick={async () => {
+                                setScanningMount(vol.mount_path);
+                                try {
+                                  await onTriggerScan(vol.mount_path, true);
+                                } finally {
+                                  setScanningMount(null);
+                                }
+                              }}
+                            >
+                              全量校验
+                            </button>
+                          </>
+                        )}
+
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          disabled={togglingIgnoreFp === vol.card_fingerprint}
+                          onClick={async () => {
+                            setTogglingIgnoreFp(vol.card_fingerprint);
+                            try {
+                              if (isIgnored) {
+                                await onUnignoreDevice(vol.card_fingerprint);
+                              } else {
+                                await onIgnoreDevice(vol);
+                              }
+                            } finally {
+                              setTogglingIgnoreFp(null);
+                            }
+                          }}
+                        >
+                          {togglingIgnoreFp === vol.card_fingerprint
+                            ? "处理中..."
+                            : isIgnored
+                              ? "取消忽略"
+                              : "忽略此设备"}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* 5. 已忽略设备名单（离线亦可管理恢复） */}
+            {ignoredDevices.length > 0 && (
+              <div
+                style={{
+                  marginTop: "6px",
+                  paddingTop: "10px",
+                  borderTop: "1px solid var(--border-subtle)",
+                  display: "grid",
+                  gap: "6px",
+                }}
+              >
+                <div style={{ fontSize: "12px", fontWeight: 600, color: "var(--text-secondary)" }}>
+                  已忽略自动导入的设备名单（{ignoredDevices.length}）
+                </div>
+                {ignoredDevices.map((dev) => (
                   <div
-                    key={vol.card_fingerprint + vol.mount_path}
+                    key={dev.card_fingerprint}
                     style={{
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "space-between",
-                      gap: "12px",
-                      padding: "10px 12px",
-                      borderRadius: "8px",
+                      gap: "10px",
+                      padding: "7px 10px",
+                      borderRadius: "6px",
                       background: "var(--bg-app)",
                       border: "1px solid var(--border-subtle)",
-                      flexWrap: "wrap",
+                      fontSize: "11.5px",
                     }}
                   >
-                    <div style={{ minWidth: 0, flex: "1 1 240px" }}>
-                      <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-                        <span style={{ fontWeight: 600, fontSize: "13px" }}>{vol.label}</span>
-                        <span className="mini-badge">{vol.bus_type}</span>
-                        <span className="mini-badge">
-                          {vol.permission_denied
-                            ? "需授权访问"
-                            : vol.has_dcim
-                              ? "含相机目录 (DCIM)"
-                              : "普通可移动卷"}
+                    <div style={{ minWidth: 0 }}>
+                      <span style={{ fontWeight: 600, color: "var(--text-primary)" }}>
+                        {dev.label || dev.card_fingerprint}
+                      </span>
+                      {dev.device_model && (
+                        <span style={{ marginLeft: "8px", color: "var(--text-muted)" }}>
+                          {dev.device_model}
                         </span>
-                      </div>
-                      <div style={{ fontSize: "11px", color: "var(--text-muted)", marginTop: "4px", fontFamily: "var(--font-mono)" }}>
-                        {vol.mount_path}
-                        {vol.total_bytes ? ` · 可用 ${formatBytes(vol.free_bytes)} / ${formatBytes(vol.total_bytes)}` : ""}
-                      </div>
-                    </div>
-
-                    <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
-                      {vol.permission_denied && status?.permission_settings_uri ? (
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-primary"
-                          onClick={() => onOpenSettingsUri(status.permission_settings_uri!)}
-                        >
-                          授权可移动宗卷
-                        </button>
-                      ) : (
-                        <>
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-primary"
-                            disabled={isJobRunning || scanningMount === vol.mount_path || !status?.workspace_ready}
-                            onClick={async () => {
-                              setScanningMount(vol.mount_path);
-                              try {
-                                await onTriggerScan(vol.mount_path, false);
-                              } finally {
-                                setScanningMount(null);
-                              }
-                            }}
-                          >
-                            {scanningMount === vol.mount_path ? "启动中..." : "立即导入并初筛"}
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-sm"
-                            disabled={isJobRunning || scanningMount === vol.mount_path || !status?.workspace_ready}
-                            title="忽略快速索引缓存，全量重新计算 MD5 校验导入"
-                            onClick={async () => {
-                              setScanningMount(vol.mount_path);
-                              try {
-                                await onTriggerScan(vol.mount_path, true);
-                              } finally {
-                                setScanningMount(null);
-                              }
-                            }}
-                          >
-                            全量校验
-                          </button>
-                        </>
                       )}
+                      <div style={{ fontSize: "10.5px", color: "var(--text-muted)", fontFamily: "var(--font-mono)" }}>
+                        {dev.card_fingerprint}
+                      </div>
                     </div>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={togglingIgnoreFp === dev.card_fingerprint}
+                      onClick={async () => {
+                        setTogglingIgnoreFp(dev.card_fingerprint);
+                        try {
+                          await onUnignoreDevice(dev.card_fingerprint);
+                        } finally {
+                          setTogglingIgnoreFp(null);
+                        }
+                      }}
+                    >
+                      恢复自动识别
+                    </button>
                   </div>
                 ))}
               </div>

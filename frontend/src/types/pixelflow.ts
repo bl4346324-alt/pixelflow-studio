@@ -178,23 +178,46 @@ export interface CategoryRule {
   builtin: boolean;
 }
 
+export interface IgnoredSdDevice {
+  card_fingerprint: string;
+  label: string;
+  device_model: string;
+  ignored_at: string;
+}
+
+export type SdAutoBlockReason =
+  | "ignored_device"
+  | "non_camera_fs"
+  | "suspected_ssd"
+  | "no_dcim"
+  | "permission_denied"
+  | "self_overlap";
+
 export interface SdImportConfig {
   enabled: boolean;
   scan_scope: "dcim_only" | "all_removable";
   auto_culling_after_import: boolean;
   poll_interval_seconds: number;
   include_non_removable_usb: boolean;
+  ignored_devices?: IgnoredSdDevice[];
 }
 
 export interface SdVolumeInfo {
   mount_path: string;
   label: string;
   card_fingerprint: string;
-  bus_type: "SD" | "USB" | "Removable" | "FixedUSB" | string;
+  bus_type: "SD" | "USB" | "Removable" | "FixedUSB" | "Folder" | string;
   has_dcim: boolean;
   total_bytes: number | null;
   free_bytes: number | null;
   permission_denied?: boolean;
+  fs_type?: string;
+  is_removable_media?: boolean;
+  is_solid_state?: boolean | null;
+  device_model?: string;
+  is_ignored?: boolean;
+  auto_eligible?: boolean;
+  auto_block_reason?: SdAutoBlockReason | string | null;
 }
 
 export type SdImportJobPhase =
