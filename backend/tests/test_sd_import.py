@@ -1236,3 +1236,68 @@ def test_manual_directory_scan_dedup_culling_boundaries_and_pick_directory(tmp_p
         ok_pick = client.post("/api/sd-import/pick-directory")
         assert ok_pick.status_code == 200
         assert ok_pick.json() == {"path": "/Volumes/SSD/Shoot", "cancelled": False}
+
+
+def test_pick_directory_rejects_xff_spoof_from_non_loopback_and_ssd_keyword_boundaries(tmp_path: Path) -> None:
+    import asyncio
+    import httpx
+    from app.core.config import SdImportConfig
+    from app.watcher import evaluate_auto_block_reason
+
+    lib_root = tmp_path / "LibSpoof"
+    app = create_app(
+        library_root=lib_root,
+        enable_watcher=False,
+        require_auth=False,
+        auth_db_path=tmp_path / "auth_spoof.db",
+    )
+
+    async def _send_spoofed_request() -> httpx.Response:
+        transport = httpx.ASGITransport(app=app, client=("192.168.1.88", 54321))
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8000") as ac:
+            return await ac.post(
+                "/api/sd-import/pick-directory",
+                headers={"X-Forwarded-For": "127.0.0.1"},
+            )
+
+    with TestClient(app):
+        resp = asyncio.run(_send_spoofed_request())
+        assert resp.status_code == 403
+
+    cfg = SdImportConfig()
+    for ssd_model in (
+        "Samsung Portable SSD T7",
+        "Samsung T5",
+        "SanDisk Extreme SSD",
+        "Crucial X9 NVMe",
+        "PSSD T9",
+    ):
+        vol = RemovableVolume(
+            mount_path=tmp_path / "VolSsd",
+            label="SSD_VOL",
+            card_fingerprint="mac:ssd-kw",
+            bus_type="USB",
+            has_dcim=True,
+            fs_type="exfat",
+            is_removable_media=False,
+            device_model=ssd_model,
+        )
+        assert evaluate_auto_block_reason(vol, cfg) == "suspected_ssd", ssd_model
+
+    for reader_model in (
+        "Fujifilm X-T5 Reader",
+        "USB3.0 Port7 Card Reader",
+        "Generic T7 Card Reader",
+        "Lexar Dual Slot Reader",
+    ):
+        vol = RemovableVolume(
+            mount_path=tmp_path / "VolReader",
+            label="READER_VOL",
+            card_fingerprint="mac:reader-kw",
+            bus_type="USB",
+            has_dcim=True,
+            fs_type="exfat",
+            is_removable_media=False,
+            device_model=reader_model,
+        )
+        assert evaluate_auto_block_reason(vol, cfg) is None, reader_model

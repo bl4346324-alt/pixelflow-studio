@@ -8,6 +8,7 @@ import os
 import platform
 import plistlib
 import queue
+import re
 import shutil
 import subprocess
 import threading
@@ -48,15 +49,9 @@ _IGNORED_DIR_NAMES = {
 
 _EXCLUDED_MACOS_FS = {"smbfs", "nfs", "afpfs", "webdav", "cifs"}
 _NON_CAMERA_FS_TYPES = frozenset({"apfs", "ntfs", "hfs", "hfs+", "refs"})
-_SSD_MODEL_KEYWORDS = (
-    "portable ssd",
-    "extreme ssd",
-    "nvme",
-    "t5",
-    "t7",
-    "t9",
-    "my passport ssd",
-    "ssd ",
+_SSD_MODEL_PATTERN = re.compile(
+    r"\b(?:portable\s+ssd|extreme\s+ssd|my\s+passport\s+ssd|nvme|pssd|samsung\s+(?:portable\s+)?t[579]|ssd)\b",
+    re.IGNORECASE,
 )
 
 _DRIVE_REMOVABLE = 2
@@ -177,8 +172,7 @@ def evaluate_auto_block_reason(
     if vol.bus_type != "SD" and not vol.is_removable_media:
         if vol.is_solid_state is True or vol.bus_type == "FixedUSB":
             return "suspected_ssd"
-        model_low = (vol.device_model or "").lower()
-        if any(kw in model_low for kw in _SSD_MODEL_KEYWORDS) or model_low.endswith("ssd"):
+        if _SSD_MODEL_PATTERN.search(vol.device_model or ""):
             return "suspected_ssd"
     if cfg.scan_scope == "dcim_only" and not vol.has_dcim:
         return "no_dcim"

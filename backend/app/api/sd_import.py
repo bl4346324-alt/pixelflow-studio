@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import platform
 import subprocess
+import threading
 from datetime import datetime, timezone
 from typing import Any, Literal
 
@@ -14,6 +15,8 @@ from pydantic import BaseModel, Field
 from app.core import IgnoredSdDevice, save_config
 
 router = APIRouter(prefix="/api/sd-import", tags=["sd-import"])
+_CONFIG_WRITE_LOCK = threading.Lock()
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "testclient"})
 
 
 class UpdateSdConfigRequest(BaseModel):
@@ -46,9 +49,15 @@ class TriggerDirectoryScanRequest(BaseModel):
 
 
 def _is_loopback_request(request: Request) -> bool:
-    xff = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
-    peer = xff or (request.client.host if request.client else "")
-    return peer in {"127.0.0.1", "::1", "localhost", "testclient"}
+    client_host = (request.client.host if request.client else "").strip()
+    if client_host not in _LOOPBACK_HOSTS:
+        return False
+    raw_xff = (request.headers.get("x-forwarded-for") or "").strip()
+    if raw_xff:
+        first_hop = raw_xff.split(",")[0].strip()
+        if first_hop not in _LOOPBACK_HOSTS:
+            return False
+    return True
 
 
 def _run_native_directory_picker() -> str | None:
@@ -111,22 +120,23 @@ def get_sd_import_status(request: Request) -> dict[str, Any]:
 def update_sd_import_config(body: UpdateSdConfigRequest, request: Request) -> dict[str, Any]:
     """更新 SD 卡自动导入策略并持久化至 `.pixelflow/config.yaml`。"""
     runtime = request.app.state.runtime
-    cfg = runtime.reload_config()
-    sd_cfg = cfg.sd_auto_import
+    with _CONFIG_WRITE_LOCK:
+        cfg = runtime.reload_config()
+        sd_cfg = cfg.sd_auto_import
 
-    if body.enabled is not None:
-        sd_cfg.enabled = body.enabled
-    if body.scan_scope is not None:
-        sd_cfg.scan_scope = body.scan_scope
-    if body.auto_culling_after_import is not None:
-        sd_cfg.auto_culling_after_import = body.auto_culling_after_import
-    if body.poll_interval_seconds is not None:
-        sd_cfg.poll_interval_seconds = body.poll_interval_seconds
-    if body.include_non_removable_usb is not None:
-        sd_cfg.include_non_removable_usb = body.include_non_removable_usb
+        if body.enabled is not None:
+            sd_cfg.enabled = body.enabled
+        if body.scan_scope is not None:
+            sd_cfg.scan_scope = body.scan_scope
+        if body.auto_culling_after_import is not None:
+            sd_cfg.auto_culling_after_import = body.auto_culling_after_import
+        if body.poll_interval_seconds is not None:
+            sd_cfg.poll_interval_seconds = body.poll_interval_seconds
+        if body.include_non_removable_usb is not None:
+            sd_cfg.include_non_removable_usb = body.include_non_removable_usb
 
-    save_config(cfg, runtime.paths.config_path)
-    runtime.reload_config()
+        save_config(cfg, runtime.paths.config_path)
+        runtime.reload_config()
     runtime.sd_service.notify_config_updated()
 
     return {
@@ -169,28 +179,29 @@ def cancel_sd_scan(request: Request) -> dict[str, Any]:
 def ignore_sd_device(body: IgnoreSdDeviceRequest, request: Request) -> dict[str, Any]:
     """将指定设备指纹加入自动导入忽略名单并持久化到 `config.yaml`。"""
     runtime = request.app.state.runtime
-    cfg = runtime.reload_config()
-    sd_cfg = cfg.sd_auto_import
     fp = body.card_fingerprint.strip()
+    with _CONFIG_WRITE_LOCK:
+        cfg = runtime.reload_config()
+        sd_cfg = cfg.sd_auto_import
 
-    existing = next((d for d in sd_cfg.ignored_devices if d.card_fingerprint == fp), None)
-    if existing is not None:
-        if body.label.strip():
-            existing.label = body.label.strip()
-        if body.device_model.strip():
-            existing.device_model = body.device_model.strip()
-    else:
-        sd_cfg.ignored_devices.append(
-            IgnoredSdDevice(
-                card_fingerprint=fp,
-                label=body.label.strip(),
-                device_model=body.device_model.strip(),
-                ignored_at=datetime.now(timezone.utc).isoformat(),
+        existing = next((d for d in sd_cfg.ignored_devices if d.card_fingerprint == fp), None)
+        if existing is not None:
+            if body.label.strip():
+                existing.label = body.label.strip()
+            if body.device_model.strip():
+                existing.device_model = body.device_model.strip()
+        else:
+            sd_cfg.ignored_devices.append(
+                IgnoredSdDevice(
+                    card_fingerprint=fp,
+                    label=body.label.strip(),
+                    device_model=body.device_model.strip(),
+                    ignored_at=datetime.now(timezone.utc).isoformat(),
+                )
             )
-        )
 
-    save_config(cfg, runtime.paths.config_path)
-    runtime.reload_config()
+        save_config(cfg, runtime.paths.config_path)
+        runtime.reload_config()
     runtime.sd_service.notify_config_updated()
 
     return {
@@ -203,13 +214,14 @@ def ignore_sd_device(body: IgnoreSdDeviceRequest, request: Request) -> dict[str,
 def unignore_sd_device(body: UnignoreSdDeviceRequest, request: Request) -> dict[str, Any]:
     """将指定设备指纹移出忽略名单并恢复自动识别。"""
     runtime = request.app.state.runtime
-    cfg = runtime.reload_config()
-    sd_cfg = cfg.sd_auto_import
     fp = body.card_fingerprint.strip()
+    with _CONFIG_WRITE_LOCK:
+        cfg = runtime.reload_config()
+        sd_cfg = cfg.sd_auto_import
 
-    sd_cfg.ignored_devices = [d for d in sd_cfg.ignored_devices if d.card_fingerprint != fp]
-    save_config(cfg, runtime.paths.config_path)
-    runtime.reload_config()
+        sd_cfg.ignored_devices = [d for d in sd_cfg.ignored_devices if d.card_fingerprint != fp]
+        save_config(cfg, runtime.paths.config_path)
+        runtime.reload_config()
     runtime.sd_service.clear_auto_handled_for_fingerprint(fp)
     runtime.sd_service.notify_config_updated()
 
