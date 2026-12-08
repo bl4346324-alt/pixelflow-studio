@@ -12,6 +12,7 @@ import {
   ServerConnectionModal,
   WorkspaceTreeModal,
 } from "../components/Modals";
+import { SdImportModal } from "../components/SdImportModal";
 import { Sidebar, type CullScope, type NavScope } from "../components/Sidebar";
 import { TopBar } from "../components/TopBar";
 import { useMobileViewport } from "../hooks/useMobileViewport";
@@ -40,6 +41,9 @@ import type {
   HistogramResponse,
   PhotoRecord,
   PresetCard,
+  SdImportJobState,
+  SdImportStatusResponse,
+  SdVolumeInfo,
   SidebarStats,
 } from "../types/pixelflow";
 
@@ -70,6 +74,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [presets, setPresets] = useState<PresetCard[]>([]);
   const [envReport, setEnvReport] = useState<EnvCheckReport | null>(null);
+  const [sdStatus, setSdStatus] = useState<SdImportStatusResponse | null>(null);
   const [agentConfig, setAgentConfig] = useState<AgentPublicConfig | null>(null);
   const [agentSteps, setAgentSteps] = useState<AgentStepTrace[]>([]);
   const [photos, setPhotos] = useState<PhotoRecord[]>([]);
@@ -110,6 +115,8 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   const [modalProtocolOpen, setModalProtocolOpen] = useState(false);
   const [modalTreeOpen, setModalTreeOpen] = useState(false);
   const [modalServerOpen, setModalServerOpen] = useState(false);
+  const [modalSdImportOpen, setModalSdImportOpen] = useState(false);
+  const [droppedSdDir, setDroppedSdDir] = useState<string | null>(null);
   const [serverEpoch, setServerEpoch] = useState(0);
   const [bridgeReadyCount, setBridgeReadyCount] = useState(0);
   const [connectionError, setConnectionError] = useState(false);
@@ -120,6 +127,8 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   const hasConnectedOnceRef = useRef(false);
   const isMobileViewportRef = useRef(isMobileViewport);
   isMobileViewportRef.current = isMobileViewport;
+  const modalSdImportOpenRef = useRef(modalSdImportOpen);
+  modalSdImportOpenRef.current = modalSdImportOpen;
 
   useEffect(() => {
     if (isMobileViewport) {
@@ -137,13 +146,14 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   }, []);
 
   const loadMetadata = useCallback(async () => {
-    const [h, s, c, p, e, ac] = await Promise.all([
+    const [h, s, c, p, e, ac, sd] = await Promise.all([
       api.getHealth(),
       api.getSidebarStats(),
       api.getConfig(),
       api.getPresets(),
       api.getEnvCheck(),
       api.getAgentConfig(),
+      api.getSdImportStatus().catch(() => null),
     ]);
     setHealth(h);
     setStats(s);
@@ -151,6 +161,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     setPresets(p.presets);
     setEnvReport(e);
     setAgentConfig(ac);
+    if (sd) setSdStatus(sd);
   }, []);
 
   const loadPhotos = useCallback(async () => {
@@ -320,6 +331,56 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       } else if (evt.type === "agent.ps.fallback") {
         setPsRunning(false);
         pushToast("FR-303 自动降级至引擎 A", String(evt.payload.message || "已由内置引擎 A 完成渲染"), "warn");
+      } else if (evt.type === "sd.volume_detected") {
+        const vol = evt.payload.volume as SdVolumeInfo | undefined;
+        const autoStarted = Boolean(evt.payload.auto_started);
+        const reason = evt.payload.reason ? String(evt.payload.reason) : "";
+        api.getSdImportStatus().then(setSdStatus).catch(() => {});
+        if (vol) {
+          if (autoStarted) {
+            pushToast("检测到相机存储卡", `已自动开始去重导入与 AI 初筛：${vol.label}`, "info");
+            setStatusLastAction(`正在从存储卡 ${vol.label} 导入照片...`);
+          } else if (reason === "permission_denied") {
+            pushToast("SD 卡访问受限", `请授权访问「${vol.label}」后继续自动导入`, "warn");
+          }
+        }
+      } else if (evt.type === "sd.volume_removed") {
+        api.getSdImportStatus().then(setSdStatus).catch(() => {});
+      } else if (evt.type === "sd.import_progress") {
+        const job = evt.payload as unknown as SdImportJobState;
+        setSdStatus((prev) => (prev ? { ...prev, active_job: job } : prev));
+        setStatusLastAction(
+          job.phase === "culling"
+            ? `SD 卡「${job.label}」导入完毕，正在执行 AI 初筛与连拍聚类...`
+            : `SD 卡「${job.label}」导入中 (${job.processed_files}/${job.total_files})`
+        );
+      } else if (evt.type === "sd.import_completed") {
+        const job = evt.payload as unknown as SdImportJobState;
+        setSdStatus((prev) => (prev ? { ...prev, active_job: null, last_job: job } : prev));
+        loadMetadata().catch(() => {});
+        loadPhotos().catch(() => {});
+        if (job.phase === "cancelled") {
+          pushToast(
+            "SD 卡导入已中止",
+            `已保留完整入库 ${job.ingested_count} 张，跳过重复 ${job.duplicate_count} 张`,
+            "warn"
+          );
+          setStatusLastAction(`SD 卡导入已中止（已入库 ${job.ingested_count} 张）`);
+        } else {
+          pushToast(
+            "SD 卡导入与 AI 初筛完成",
+            `「${job.label}」新增 ${job.ingested_count} 张 · 去重跳过 ${job.duplicate_count} 张`,
+            "success"
+          );
+          setStatusLastAction(`SD 卡「${job.label}」已完成导入与 AI 初筛`);
+        }
+      } else if (evt.type === "sd.import_failed") {
+        const job = evt.payload as unknown as SdImportJobState;
+        setSdStatus((prev) => (prev ? { ...prev, active_job: null, last_job: job } : prev));
+        loadMetadata().catch(() => {});
+        loadPhotos().catch(() => {});
+        pushToast("SD 卡导入异常", job.error_message || "导入任务失败", "error");
+        setStatusLastAction(job.error_message || "SD 卡导入异常");
       }
     });
     return disconnect;
@@ -333,6 +394,11 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       .then(({ listen }) =>
         listen<string[]>("pixelflow://native-drop", async (event) => {
           if (!event.payload?.length) return;
+          if (modalSdImportOpenRef.current) {
+            setDroppedSdDir(event.payload[0]);
+            pushToast("已填入目录路径", `已选定：${event.payload[0]}，点击「导入并初筛」即可开始`, "info");
+            return;
+          }
           setIsScanning(true);
           try {
             const res = await api.importLocalPaths(event.payload, true);
@@ -623,6 +689,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       modalProtocolOpen ||
       modalTreeOpen ||
       modalServerOpen ||
+      modalSdImportOpen ||
       Boolean(deleteModalCard) ||
       needsLibrarySetup;
 
@@ -636,6 +703,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
           setModalExportOpen(false);
           setModalProtocolOpen(false);
           setModalTreeOpen(false);
+          setModalSdImportOpen(false);
           if (!isDeleting) setDeleteModalCard(null);
         }
         return;
@@ -734,6 +802,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     modalProtocolOpen,
     modalTreeOpen,
     modalServerOpen,
+    modalSdImportOpen,
     deleteModalCard,
     needsLibrarySetup,
   ]);
@@ -1076,6 +1145,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
         searchQuery={searchQuery}
         searchLatencyMs={searchLatencyMs}
         envReport={envReport}
+        sdStatus={sdStatus}
         exportSelectedCount={batchSelectedKeys.size}
         isScanning={isScanning}
         isAnalyzingCulling={isAnalyzingCulling}
@@ -1084,6 +1154,10 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
         onOpenWorkspaceTree={() => setModalTreeOpen(true)}
         onOpenServerConfig={() => setModalServerOpen(true)}
         onOpenEnvCheck={() => setModalEnvOpen(true)}
+        onOpenSdImport={() => {
+          api.getSdImportStatus().then(setSdStatus).catch(() => {});
+          setModalSdImportOpen(true);
+        }}
         onScanOrUploadClick={() => fileInputRef.current?.click()}
         onAnalyzeCulling={handleAnalyzeCulling}
         onOpenCategoryConfig={() => setModalCategoryOpen(true)}
@@ -1483,6 +1557,97 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
           setServerEpoch((v) => v + 1);
           pushToast("服务端连接已切换", "正在重新加载图库与实时事件流", "success");
         }}
+      />
+
+      <SdImportModal
+        open={modalSdImportOpen}
+        status={sdStatus}
+        externalDroppedDir={droppedSdDir}
+        onClose={() => {
+          setModalSdImportOpen(false);
+          setDroppedSdDir(null);
+        }}
+        onRefresh={async () => {
+          const fresh = await api.getSdImportStatus();
+          setSdStatus(fresh);
+        }}
+        onUpdateConfig={async (patch) => {
+          try {
+            const res = await api.updateSdImportConfig(patch);
+            setSdStatus(res.status);
+            await loadMetadata();
+            pushToast("SD 卡配置已保存", "已持久化到 .pixelflow/config.yaml", "success");
+          } catch (err) {
+            pushToast("更新 SD 卡配置失败", String(err), "error");
+          }
+        }}
+        onTriggerScan={async (mountPath, forceRehash) => {
+          try {
+            const res = await api.triggerSdScan({
+              mount_path: mountPath,
+              force_rehash: Boolean(forceRehash),
+            });
+            setSdStatus((prev) => (prev ? { ...prev, active_job: res.job } : prev));
+            pushToast("已启动 SD 卡导入流水线", `正在扫描 ${res.job.label}`, "info");
+          } catch (err) {
+            pushToast("启动 SD 卡扫描失败", String(err), "error");
+          }
+        }}
+        onCancelScan={async () => {
+          try {
+            await api.cancelSdScan();
+            const fresh = await api.getSdImportStatus();
+            setSdStatus(fresh);
+          } catch (err) {
+            pushToast("中止失败", String(err), "error");
+          }
+        }}
+        onIgnoreDevice={async (vol) => {
+          try {
+            const res = await api.ignoreSdDevice({
+              card_fingerprint: vol.card_fingerprint,
+              label: vol.label,
+              device_model: vol.device_model || "",
+            });
+            setSdStatus(res.status);
+            pushToast("已忽略设备", `后续插入「${vol.label}」将不会自动导入`, "info");
+          } catch (err) {
+            pushToast("忽略设备失败", String(err), "error");
+          }
+        }}
+        onUnignoreDevice={async (cardFingerprint) => {
+          try {
+            const res = await api.unignoreSdDevice(cardFingerprint);
+            setSdStatus(res.status);
+            pushToast("已恢复自动识别", "设备已移出忽略名单", "success");
+          } catch (err) {
+            pushToast("取消忽略失败", String(err), "error");
+          }
+        }}
+        onTriggerDirectoryScan={async (directoryPath, forceRehash) => {
+          try {
+            const res = await api.triggerDirectoryScan({
+              directory_path: directoryPath,
+              force_rehash: Boolean(forceRehash),
+              run_culling: true,
+            });
+            setSdStatus((prev) => (prev ? { ...prev, active_job: res.job } : prev));
+            pushToast("已启动手动目录导入与 AI 初筛", `正在扫描 ${res.job.label}`, "info");
+          } catch (err) {
+            pushToast("启动目录导入失败", String(err), "error");
+          }
+        }}
+        onPickDirectory={async () => {
+          try {
+            return await api.pickSdDirectory();
+          } catch (err) {
+            pushToast("打开系统目录选择框失败", String(err), "error");
+            return { path: null, cancelled: true };
+          }
+        }}
+        onOpenSettingsUri={(uri) =>
+          api.openSystemSettings(uri).catch((e) => pushToast("无法打开系统设置", String(e), "error"))
+        }
       />
 
       <div className="toast-stack">

@@ -30,6 +30,26 @@ class CategoryRule(BaseModel):
         return clean
 
 
+class IgnoredSdDevice(BaseModel):
+    """已忽略自动导入的外部存储设备指纹记录。"""
+
+    card_fingerprint: str = Field(..., min_length=1, max_length=256)
+    label: str = ""
+    device_model: str = ""
+    ignored_at: str = ""
+
+
+class SdImportConfig(BaseModel):
+    """SD 卡 / 可移动存储插入自动去重导入与 AI 初筛配置。"""
+
+    enabled: bool = True
+    scan_scope: Literal["dcim_only", "all_removable"] = "dcim_only"
+    auto_culling_after_import: bool = True
+    poll_interval_seconds: float = Field(default=1.5, ge=0.5, le=10.0)
+    include_non_removable_usb: bool = False
+    ignored_devices: list[IgnoredSdDevice] = Field(default_factory=list)
+
+
 class AppConfig(BaseModel):
     """图库运行时配置（对应 `.pixelflow/config.yaml`）。"""
 
@@ -44,6 +64,7 @@ class AppConfig(BaseModel):
     blur_threshold: float = Field(default=25.0, ge=1.0, le=90.0)
     burst_max_seconds: float = Field(default=8.0, ge=0.5, le=60.0)
     burst_min_similarity: float = Field(default=0.88, ge=0.5, le=0.999)
+    sd_auto_import: SdImportConfig = Field(default_factory=SdImportConfig)
     categories: list[CategoryRule] = Field(default_factory=list)
 
 

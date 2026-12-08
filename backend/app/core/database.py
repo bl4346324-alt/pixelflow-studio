@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 V3_PHOTO_COLUMNS: tuple[tuple[str, str], ...] = (
     ("cull_status", "TEXT NOT NULL DEFAULT 'unreviewed'"),
@@ -82,6 +82,19 @@ MIGRATIONS: dict[int, str] = {
     CREATE INDEX IF NOT EXISTS idx_photos_burst_group ON photos(burst_group_id);
     CREATE INDEX IF NOT EXISTS idx_photos_cull_score ON photos(cull_score DESC);
     CREATE INDEX IF NOT EXISTS idx_photos_burst_best ON photos(is_burst_best);
+    """,
+    4: """
+    CREATE TABLE IF NOT EXISTS sd_import_records (
+        card_fingerprint TEXT NOT NULL,
+        rel_path TEXT NOT NULL,
+        file_size INTEGER NOT NULL,
+        mtime_ns INTEGER NOT NULL,
+        photo_id TEXT NOT NULL,
+        imported_at TEXT NOT NULL,
+        PRIMARY KEY (card_fingerprint, rel_path)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_sd_import_photo ON sd_import_records(photo_id);
     """,
 }
 
@@ -771,9 +784,48 @@ class Database:
         if photo is None:
             return None
         with self.connection() as conn:
+            conn.execute("DELETE FROM sd_import_records WHERE photo_id = ?", (photo_id,))
             conn.execute("DELETE FROM photo_renders WHERE photo_id = ?", (photo_id,))
             conn.execute("DELETE FROM photos WHERE id = ?", (photo_id,))
         return photo
+
+    def get_sd_record(self, card_fingerprint: str, rel_path: str) -> dict[str, Any] | None:
+        """查询 SD 卡内指定相对路径的快速去重索引记录。"""
+        with self.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT card_fingerprint, rel_path, file_size, mtime_ns, photo_id, imported_at
+                FROM sd_import_records
+                WHERE card_fingerprint = ? AND rel_path = ?
+                """,
+                (card_fingerprint, rel_path),
+            ).fetchone()
+            return dict(row) if row is not None else None
+
+    def upsert_sd_record(
+        self,
+        card_fingerprint: str,
+        rel_path: str,
+        file_size: int,
+        mtime_ns: int,
+        photo_id: str,
+    ) -> None:
+        """写入或刷新 SD 卡文件快速去重索引记录。"""
+        now = utc_now_iso()
+        with self.connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO sd_import_records (
+                    card_fingerprint, rel_path, file_size, mtime_ns, photo_id, imported_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(card_fingerprint, rel_path) DO UPDATE SET
+                    file_size = excluded.file_size,
+                    mtime_ns = excluded.mtime_ns,
+                    photo_id = excluded.photo_id,
+                    imported_at = excluded.imported_at
+                """,
+                (card_fingerprint, rel_path, int(file_size), int(mtime_ns), photo_id, now),
+            )
 
     def update_photo_metadata(
         self,

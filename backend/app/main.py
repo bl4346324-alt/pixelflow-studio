@@ -17,6 +17,7 @@ from app.api import (
     culling_router,
     grading_router,
     photos_router,
+    sd_import_router,
     search_router,
     system_router,
     workspace_router,
@@ -75,6 +76,8 @@ def create_app(
     app.state.runtime = runtime
     app.state.auth_service = auth_service
     app.state.require_auth = require_auth
+    if not require_auth:
+        runtime.sd_service.set_workspace_ready(True)
 
     cors_kwargs: dict[str, object] = {
         "allow_origins": [
@@ -153,6 +156,7 @@ def create_app(
     app.include_router(grading_router)
     app.include_router(search_router)
     app.include_router(config_router)
+    app.include_router(sd_import_router)
 
     @app.websocket("/ws/events")
     async def websocket_events(websocket: WebSocket) -> None:

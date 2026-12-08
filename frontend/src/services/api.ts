@@ -22,6 +22,9 @@ import type {
   PhotoRecord,
   PresetCard,
   ProtocolResponse,
+  SdImportConfig,
+  SdImportJobState,
+  SdImportStatusResponse,
   SearchResponse,
   SidebarStats,
   UpdateMetadataPayload,
@@ -588,6 +591,72 @@ export const api = {
   deleteCategoryRule(name: string): Promise<{ categories: CategoryRule[] }> {
     return requestJson(`/api/config/categories/${encodeURIComponent(name)}`, {
       method: "DELETE",
+    });
+  },
+
+  getSdImportStatus(): Promise<SdImportStatusResponse> {
+    return requestJson("/api/sd-import/status");
+  },
+
+  updateSdImportConfig(
+    payload: Partial<SdImportConfig>
+  ): Promise<{ config: SdImportConfig; status: SdImportStatusResponse }> {
+    return requestJson("/api/sd-import/config", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  triggerSdScan(payload?: {
+    mount_path?: string;
+    force_rehash?: boolean;
+  }): Promise<{ job: SdImportJobState }> {
+    return requestJson("/api/sd-import/scan", {
+      method: "POST",
+      body: JSON.stringify(payload || {}),
+    });
+  },
+
+  cancelSdScan(): Promise<{ cancelled: boolean; job: SdImportJobState | null }> {
+    return requestJson("/api/sd-import/cancel", {
+      method: "POST",
+    });
+  },
+
+  ignoreSdDevice(payload: {
+    card_fingerprint: string;
+    label?: string;
+    device_model?: string;
+  }): Promise<{ config: SdImportConfig; status: SdImportStatusResponse }> {
+    return requestJson("/api/sd-import/ignore", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  unignoreSdDevice(
+    cardFingerprint: string
+  ): Promise<{ config: SdImportConfig; status: SdImportStatusResponse }> {
+    return requestJson("/api/sd-import/unignore", {
+      method: "POST",
+      body: JSON.stringify({ card_fingerprint: cardFingerprint }),
+    });
+  },
+
+  triggerDirectoryScan(payload: {
+    directory_path: string;
+    force_rehash?: boolean;
+    run_culling?: boolean;
+  }): Promise<{ job: SdImportJobState }> {
+    return requestJson("/api/sd-import/scan-directory", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  pickSdDirectory(): Promise<{ path: string | null; cancelled: boolean }> {
+    return requestJson("/api/sd-import/pick-directory", {
+      method: "POST",
     });
   },
 };

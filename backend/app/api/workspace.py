@@ -82,6 +82,7 @@ def select_workspace(body: SelectWorkspaceRequest, request: Request) -> dict[str
     auth_service = getattr(request.app.state, "auth_service", None)
     if user is not None and auth_service is not None:
         auth_service.store.set_user_library_root(user.user_id, str(new_paths.root))
+    runtime.sd_service.set_workspace_ready(True)
     scanned = runtime.watcher.scan_inbox_and_root() if body.scan_on_switch else []
     return {
         "library_root": str(new_paths.root),

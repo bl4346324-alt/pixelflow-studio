@@ -5,6 +5,7 @@ from .config import router as config_router
 from .culling import router as culling_router
 from .grading import router as grading_router
 from .photos import router as photos_router
+from .sd_import import router as sd_import_router
 from .search import router as search_router
 from .system import router as system_router
 from .workspace import router as workspace_router
@@ -15,6 +16,7 @@ __all__ = [
     "culling_router",
     "grading_router",
     "photos_router",
+    "sd_import_router",
     "search_router",
     "system_router",
     "workspace_router",

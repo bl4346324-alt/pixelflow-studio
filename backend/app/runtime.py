@@ -22,7 +22,7 @@ from app.agent import (
 from app.classifier import OfflineSceneClassifier
 from app.core import AppConfig, Database, WorkspacePaths, init_workspace, load_config
 from app.grading import BuiltinGradingEngine
-from app.watcher import IngestionPipeline, LibraryWatcherService
+from app.watcher import IngestionPipeline, LibraryWatcherService, SdImportService
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +107,7 @@ class AppRuntime:
         self.pipeline: IngestionPipeline
         self.watcher: LibraryWatcherService
         self.agent_executor: PhotoshopAgentExecutor
+        self.sd_service = SdImportService(self)
         self.last_env_report: EnvCheckReport | None = None
 
         if not defer_init:
@@ -147,11 +148,15 @@ class AppRuntime:
 
     def switch_library_root(self, new_root: Path | str, *, start_watcher: bool | None = None) -> WorkspacePaths:
         self.watcher.stop()
-        self._init_workspace_components(Path(new_root).expanduser().resolve())
-        should_watch = self.enable_watcher if start_watcher is None else start_watcher
-        if should_watch:
-            self.watcher.start()
-        return self.paths
+        self.sd_service.begin_workspace_switch()
+        try:
+            self._init_workspace_components(Path(new_root).expanduser().resolve())
+            should_watch = self.enable_watcher if start_watcher is None else start_watcher
+            if should_watch:
+                self.watcher.start()
+            return self.paths
+        finally:
+            self.sd_service.end_workspace_switch()
 
     async def startup(self) -> None:
         if not self._initialized:
@@ -159,6 +164,7 @@ class AppRuntime:
         self.event_bus.bind_loop(asyncio.get_running_loop())
         if self.enable_watcher:
             self.watcher.start()
+            self.sd_service.start()
         # FR-300 启动异步探测，不阻塞服务就绪
         agent_cfg = load_agent_settings(self.paths.pixelflow_dir)
         self.last_env_report = await async_check_environment(
@@ -167,6 +173,7 @@ class AppRuntime:
         )
 
     async def shutdown(self) -> None:
+        self.sd_service.stop()
         if self._initialized:
             self.watcher.stop()
 

@@ -236,7 +236,7 @@ def test_database_v2_to_v3_migration_preserves_rows(tmp_path: Path) -> None:
     conn.close()
 
     db = Database(db_path)
-    assert SCHEMA_VERSION == 3
+    assert SCHEMA_VERSION >= 3
     migrated = db.get_photo("legacy1")
     assert migrated is not None
     assert migrated["cull_status"] == "unreviewed"
