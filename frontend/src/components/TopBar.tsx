@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import type { AuthUser, EnvCheckReport } from "../types/pixelflow";
+import type { AuthUser, EnvCheckReport, SdImportStatusResponse } from "../types/pixelflow";
 
 interface TopBarProps {
   libraryRoot: string;
@@ -7,6 +7,7 @@ interface TopBarProps {
   searchQuery: string;
   searchLatencyMs: number | null;
   envReport: EnvCheckReport | null;
+  sdStatus?: SdImportStatusResponse | null;
   exportSelectedCount: number;
   isScanning: boolean;
   isAnalyzingCulling?: boolean;
@@ -15,6 +16,7 @@ interface TopBarProps {
   onOpenWorkspaceTree: () => void;
   onOpenServerConfig: () => void;
   onOpenEnvCheck: () => void;
+  onOpenSdImport?: () => void;
   onScanOrUploadClick: () => void;
   onAnalyzeCulling?: () => void;
   onOpenCategoryConfig: () => void;
@@ -38,6 +40,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   searchQuery,
   searchLatencyMs,
   envReport,
+  sdStatus = null,
   exportSelectedCount,
   isScanning,
   isAnalyzingCulling = false,
@@ -46,6 +49,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenWorkspaceTree,
   onOpenServerConfig,
   onOpenEnvCheck,
+  onOpenSdImport,
   onScanOrUploadClick,
   onAnalyzeCulling,
   onOpenCategoryConfig,
@@ -78,6 +82,35 @@ export const TopBar: React.FC<TopBarProps> = ({
     : envReport.ready
       ? "PS Agent 已就绪"
       : `${envReport.badge_label} (点击查看)`;
+
+  const activeSdJob = sdStatus?.active_job || null;
+  const sdVolumeCount = sdStatus?.volumes?.length ?? 0;
+  const sdHasPermError = Boolean(
+    activeSdJob?.error_code === "permission_denied" ||
+      sdStatus?.last_job?.error_code === "permission_denied" ||
+      sdStatus?.volumes?.some((v) => v.permission_denied)
+  );
+  const sdIsRunning = Boolean(
+    activeSdJob && ["scanning", "importing", "culling"].includes(activeSdJob.phase)
+  );
+  const sdPillClass = sdHasPermError
+    ? "status-pill error"
+    : sdIsRunning
+      ? "status-pill warn"
+      : sdVolumeCount > 0 || sdStatus?.enabled
+        ? "status-pill ready"
+        : "status-pill warn";
+  const sdPillText = sdHasPermError
+    ? "SD 卡需授权"
+    : sdIsRunning && activeSdJob
+      ? activeSdJob.phase === "culling"
+        ? "SD 初筛中..."
+        : `SD ${activeSdJob.processed_files}/${activeSdJob.total_files}`
+      : sdVolumeCount > 0
+        ? `SD 卡 (${sdVolumeCount})`
+        : sdStatus?.enabled
+          ? "SD 自动导入"
+          : "SD 已暂停";
 
   const shortRoot = libraryRoot.replace(/^\/Users\/[^/]+/, "~");
   // Native Tauri desktop windows already render OS window title & controls directly above.
@@ -163,6 +196,16 @@ export const TopBar: React.FC<TopBarProps> = ({
       </div>
 
       <div className="topbar-right">
+        {onOpenSdImport && (
+          <button
+            className={sdPillClass}
+            onClick={onOpenSdImport}
+            title="查看 SD 卡自动去重导入状态、策略开关与手动补扫"
+          >
+            <span>💾 {sdPillText}</span>
+          </button>
+        )}
+
         <button className={badgeClass} onClick={onOpenEnvCheck} title="点击查看 FR-300 本地依赖与权限自检详情">
           <span className="pulse-dot" />
           <span>{badgeText}</span>

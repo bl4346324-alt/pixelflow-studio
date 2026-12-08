@@ -72,6 +72,7 @@ def verify_auth_session(body: VerifyAuthRequest, request: Request, response: Res
     target_root = user.library_root
     if target_root and str(runtime.library_root) != str(Path(target_root).expanduser().resolve()):
         runtime.switch_library_root(target_root)
+    runtime.sd_service.set_workspace_ready(target_root is not None)
 
     _set_auth_cookie(response, token)
     return {
@@ -110,6 +111,7 @@ def resume_offline_session(request: Request, response: Response) -> dict[str, An
 
     if user.library_root and str(runtime.library_root) != str(Path(user.library_root).expanduser().resolve()):
         runtime.switch_library_root(user.library_root)
+    runtime.sd_service.set_workspace_ready(user.library_root is not None)
 
     _set_auth_cookie(response, token)
     return {
@@ -134,8 +136,10 @@ def get_current_user(request: Request) -> dict[str, Any]:
 @router.post("/logout")
 def logout_current_session(request: Request, response: Response) -> dict[str, Any]:
     auth_service: SupabaseAuthService = request.app.state.auth_service
+    runtime = request.app.state.runtime
     user = getattr(request.state, "user", None)
     auth_service.store.revoke_active_sessions(user.user_id if user is not None else None)
+    runtime.sd_service.set_workspace_ready(False)
     response.delete_cookie(AUTH_COOKIE_NAME)
     return {"logged_out": True}
 

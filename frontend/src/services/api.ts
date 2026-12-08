@@ -22,6 +22,9 @@ import type {
   PhotoRecord,
   PresetCard,
   ProtocolResponse,
+  SdImportConfig,
+  SdImportJobState,
+  SdImportStatusResponse,
   SearchResponse,
   SidebarStats,
   UpdateMetadataPayload,
@@ -588,6 +591,35 @@ export const api = {
   deleteCategoryRule(name: string): Promise<{ categories: CategoryRule[] }> {
     return requestJson(`/api/config/categories/${encodeURIComponent(name)}`, {
       method: "DELETE",
+    });
+  },
+
+  getSdImportStatus(): Promise<SdImportStatusResponse> {
+    return requestJson("/api/sd-import/status");
+  },
+
+  updateSdImportConfig(
+    payload: Partial<SdImportConfig>
+  ): Promise<{ config: SdImportConfig; status: SdImportStatusResponse }> {
+    return requestJson("/api/sd-import/config", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  triggerSdScan(payload?: {
+    mount_path?: string;
+    force_rehash?: boolean;
+  }): Promise<{ job: SdImportJobState }> {
+    return requestJson("/api/sd-import/scan", {
+      method: "POST",
+      body: JSON.stringify(payload || {}),
+    });
+  },
+
+  cancelSdScan(): Promise<{ cancelled: boolean; job: SdImportJobState | null }> {
+    return requestJson("/api/sd-import/cancel", {
+      method: "POST",
     });
   },
 };

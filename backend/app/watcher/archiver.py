@@ -210,8 +210,12 @@ class IngestionPipeline:
             if self.internal_move_hook:
                 self.internal_move_hook(dst)
             tmp = dst.with_name(f".{dst.name}.pixelflow.tmp")
-            shutil.copy2(src, tmp)
-            tmp.replace(dst)
+            try:
+                shutil.copy2(src, tmp)
+                tmp.replace(dst)
+            except Exception:
+                tmp.unlink(missing_ok=True)
+                raise
             archived_path = dst
         else:
             if self.internal_move_hook:

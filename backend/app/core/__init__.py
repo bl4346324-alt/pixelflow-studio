@@ -3,6 +3,7 @@
 from .config import (
     AppConfig,
     CategoryRule,
+    SdImportConfig,
     build_default_config,
     ensure_builtin_categories,
     get_category_rule,
@@ -18,6 +19,7 @@ __all__ = [
     "AppConfig",
     "CategoryRule",
     "Database",
+    "SdImportConfig",
     "SCHEMA_VERSION",
     "WorkspacePaths",
     "atomic_move_file",

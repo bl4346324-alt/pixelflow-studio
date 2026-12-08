@@ -178,6 +178,66 @@ export interface CategoryRule {
   builtin: boolean;
 }
 
+export interface SdImportConfig {
+  enabled: boolean;
+  scan_scope: "dcim_only" | "all_removable";
+  auto_culling_after_import: boolean;
+  poll_interval_seconds: number;
+  include_non_removable_usb: boolean;
+}
+
+export interface SdVolumeInfo {
+  mount_path: string;
+  label: string;
+  card_fingerprint: string;
+  bus_type: "SD" | "USB" | "Removable" | "FixedUSB" | string;
+  has_dcim: boolean;
+  total_bytes: number | null;
+  free_bytes: number | null;
+  permission_denied?: boolean;
+}
+
+export type SdImportJobPhase =
+  | "idle"
+  | "scanning"
+  | "importing"
+  | "culling"
+  | "completed"
+  | "cancelled"
+  | "error";
+
+export interface SdImportJobState {
+  job_id: string;
+  card_fingerprint: string;
+  mount_path: string;
+  label: string;
+  phase: SdImportJobPhase;
+  total_files: number;
+  processed_files: number;
+  ingested_count: number;
+  duplicate_count: number;
+  skipped_count: number;
+  failed_count: number;
+  current_file: string;
+  error_code: string | null;
+  error_message: string | null;
+  culling_summary: CullingAnalyzeResponse | null;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface SdImportStatusResponse {
+  enabled: boolean;
+  workspace_ready: boolean;
+  monitor_running: boolean;
+  platform: string;
+  permission_settings_uri: string | null;
+  config: SdImportConfig;
+  volumes: SdVolumeInfo[];
+  active_job: SdImportJobState | null;
+  last_job: SdImportJobState | null;
+}
+
 export interface AppConfig {
   version: number;
   confidence_threshold: number;
@@ -190,6 +250,7 @@ export interface AppConfig {
   blur_threshold?: number;
   burst_max_seconds?: number;
   burst_min_similarity?: number;
+  sd_auto_import?: SdImportConfig;
   categories: CategoryRule[];
 }
 
