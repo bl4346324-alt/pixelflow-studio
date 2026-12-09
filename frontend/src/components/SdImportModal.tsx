@@ -5,6 +5,7 @@ import type {
   SdImportStatusResponse,
   SdVolumeInfo,
 } from "../types/pixelflow";
+import { useDialogA11y } from "../hooks/useDialogA11y";
 
 interface SdImportModalProps {
   open: boolean;
@@ -103,6 +104,8 @@ export const SdImportModal: React.FC<SdImportModalProps> = ({
     }
   }, [externalDroppedDir]);
 
+  const dialogRef = useDialogA11y<HTMLDivElement>(open, onClose);
+
   if (!open) return null;
 
   const cfg = status?.config;
@@ -138,9 +141,16 @@ export const SdImportModal: React.FC<SdImportModalProps> = ({
 
   return (
     <div className="modal-backdrop open" onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal wide">
+      <div
+        className="modal wide"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="pf-sd-title"
+        tabIndex={-1}
+        ref={dialogRef}
+      >
         <div className="modal-header">
-          <div className="modal-title">
+          <div className="modal-title" id="pf-sd-title">
             <span>💾 SD 卡自动去重导入与 AI 初筛</span>
             <span className="mini-badge">{platformLabel} 宿主机监听</span>
             {status && (
@@ -149,7 +159,7 @@ export const SdImportModal: React.FC<SdImportModalProps> = ({
               </span>
             )}
           </div>
-          <button className="modal-close" onClick={onClose}>×</button>
+          <button type="button" className="modal-close" onClick={onClose} aria-label="关闭弹窗">×</button>
         </div>
 
         <div className="modal-body" style={{ maxHeight: "76vh", overflowY: "auto" }}>

@@ -62,7 +62,33 @@
 
 ---
 
-## 2. 技术栈与目录结构
+## 2. 界面（三栏工作台与交互约定）
+
+主工作台是「顶栏 + 三栏 + 状态栏」的固定骨架（`frontend/src/styles/layout.css`），桌面端布局如下：
+
+```text
+┌─────────────────────────────────────────────────────────────────────────────┐
+│  品牌 / 图库路径（原图只读）   SigLIP2 离线搜图   操作 · 密度 · 快捷键      │
+├──────────────┼────────────────────────────────────────┼─────────────────────┤
+│ 左侧导航     │ 中央图库 / 对比精修                    │ 右侧检查器          │
+│ Sidebar      │ GalleryView / CompareView              │ InspectorPanel      │
+│ 选片漏斗     │ 瀑布流 / 等高网格 / 滑动对比           │ 直方图 / EXIF / 引擎│
+├──────────────┴────────────────────────────────────────┴─────────────────────┤
+│  状态栏 statusbar：库统计 · 当前动作 · 快捷键提示                           │
+└─────────────────────────────────────────────────────────────────────────────┘
+```
+
+- **三栏折叠**：`[` 折叠左侧导航、`]` 折叠右侧检查器；折叠只切换布局类名，选片、筛选与调色数据流不变。窄屏按 `1280 / 1024` 依次收窄栏宽，`≤768px` 或 Android UA 自动切换为移动两栏视图（`MobileAppView.tsx`）。
+- **界面密度（三档）**：`compact 紧凑 / comfortable 标准 / spacious 宽松`，由顶栏密度控件或快捷键 `1 / 2 / 3` 切换，持久化在 `localStorage` 的 `pf.density`，并通过 `html[data-density]` 覆盖导航行高、图库间距、检查器内距与正文字号/行高（`frontend/src/styles/tokens.css`）。仅展示层，不影响任何数据或评分。
+- **键盘快捷键**：`?` 打开帮助层；`←`/`→` 切图、`↑`/`↓` 切换连拍组、`P` 精选、`X` 淘汰、`U` 重置、`E` 进入对比 / 切换 100% 核焦、`Space` 按住看原图、`Esc` 退出对比或关闭弹层。输入框、文本域、下拉框获得焦点时不触发。分组表与生效条件见 [docs/UI-GUIDE.md](docs/UI-GUIDE.md#3-键盘快捷键)。
+- **空 / 加载 / 错误态**：统一由 `frontend/src/components/states/` 下的 `EmptyState` / `LoadingState` / `ErrorState` 承载；图库首屏用骨架屏、侧栏统计用紧凑骨架、检查器未选照片用空态，图库/侧栏/后端连接失败用错误态并提供重试。渲染期异常由 `ErrorBoundary` 兜底，可局部重试而不影响照片数据。
+- **无障碍基线**：全局 `:focus-visible` 焦点环（2px `--focus-ring-color`、偏移 2px）、`prefers-reduced-motion` 降级、"跳到主内容" skip-link、弹窗 `role="dialog"` + `aria-modal` + 焦点陷阱与关闭后焦点还原；次要文字 `--text-muted` 已按 WCAG AA 校验（`bg-card` 5.45:1）。完整约定与待改文案见 [docs/UI-GUIDE.md](docs/UI-GUIDE.md)。
+
+界面结构、样式分层与新增样式落点，统一以 [docs/UI-GUIDE.md](docs/UI-GUIDE.md) 为准；本次改版的优化项收益/成本排序见 [docs/OPTIMIZATION-AUDIT.md](docs/OPTIMIZATION-AUDIT.md)。
+
+---
+
+## 3. 技术栈与目录结构
 
 | 层次 | 目录 | 核心技术 | 职责边界 |
 | :--- | :--- | :--- | :--- |
@@ -76,19 +102,25 @@ pixelflow-studio/
 ├── frontend/
 │   ├── src/
 │   │   ├── components/
-│   │   │   ├── TopBar.tsx                # 顶部导航、SigLIP2 搜索、连接信息、扫描/规则/导出入口
+│   │   │   ├── TopBar.tsx                # 顶栏：SigLIP2 搜索、状态徽标、密度切换与快捷键入口
 │   │   │   ├── Sidebar.tsx               # 图库视图筛选、分类统计、EXIF 年月时间轴、拖拽纠偏
-│   │   │   ├── GalleryView.tsx           # 瀑布流/网格相册视图（支持选中卡片实时调色预览）
+│   │   │   ├── GalleryView.tsx           # 瀑布流/等高网格相册（支持选中卡片实时调色预览）
 │   │   │   ├── CompareView.tsx           # 自适应比例原图/成片滑动对比视图 + Space 瞬时对照 + 胶片带
 │   │   │   ├── InspectorPanel.tsx        # 置顶交互直方图、EXIF 编辑、双引擎切换与精细滑杆
 │   │   │   ├── InteractiveHistogram.tsx  # 5 音调区 PS 交互式直方图 + 通道切换 + 溢出警示
 │   │   │   ├── LiveGradedImage.tsx       # 双缓冲 WebGL / 2D Canvas 零延迟实时渲染器
 │   │   │   ├── MobileAppView.tsx         # 移动端两栏视图 + 手势滑动大图轮播器 + 上传至 Inbox_Mobile
-│   │   │   └── Modals.tsx                # 连接引导、分类规则、环境自检、物理目录树等弹窗
+│   │   │   ├── Modals.tsx                # 连接引导、分类规则、环境自检、物理目录树等弹窗
+│   │   │   ├── SdImportModal.tsx         # SD 卡自动去重导入状态、策略开关与手动补扫
+│   │   │   ├── DensityToggle.tsx         # 三档界面密度切换（紧凑 / 标准 / 宽松）
+│   │   │   ├── ShortcutHelp.tsx          # 键盘快捷键帮助层
+│   │   │   ├── ErrorBoundary.tsx         # 渲染异常边界（保留错误详情并可局部重试）
+│   │   │   └── states/                   # 空态 / 加载态（含骨架屏）/ 错误态统一组件
 │   │   ├── pages/WorkspacePage.tsx       # 主状态中枢（80ms 节流合并队列、WebSocket 事件、键盘快捷键）
+│   │   ├── hooks/                        # useDensity / useDialogA11y / useMobileViewport
 │   │   ├── services/api.ts               # FastAPI / WebSocket 客户端与本地服务地址管理
 │   │   ├── utils/histogramProjection.ts  # 拖拽期间客户端增量影调映射与直方图实时推演
-│   │   ├── styles/app.css                # 桌面工作台与移动端响应式样式（含安全区适配）
+│   │   ├── styles/                       # index.css 聚合入口 + tokens.css + 12 个分模块 CSS（见 UI-GUIDE）
 │   │   └── types/pixelflow.ts            # 前后端共享元数据与调色参数类型定义
 │   └── src-tauri/
 │       ├── src/lib.rs                    # 桌面 Sidecar 拉起、原生文件拖拽事件、Android LAN 本地桥接
@@ -98,7 +130,7 @@ pixelflow-studio/
 ├── backend/
 │   ├── app/
 │   │   ├── api/                          # photos / grading / search / workspace / config / system 路由
-│   │   ├── core/                         # SQLite 状态库、config.yaml 规则、WorkspacePaths 只读校验
+│   │   ├── core/                         # SQLite 状态库、.pixelflow/config.yaml 规则、WorkspacePaths 只读校验
 │   │   ├── watcher/                      # watchdog 监听、EXIF/RAW/HEIC 解析、物理目录归档
 │   │   ├── classifier/                   # YuNet 人脸检测 + SigLIP2 ONNX 场景分类与搜图
 │   │   ├── grading/                      # 动态算参、5 套 LUT 预设、OpenCV 渲染与协议定义
@@ -122,16 +154,21 @@ pixelflow-studio/
 ├── docs/
 │   ├── images/                           # README 桌面端与移动端界面预览截图
 │   ├── ARCHITECTURE.md                   # 系统架构设计、模块边界与数据流说明
+│   ├── UI-GUIDE.md                       # 界面结构、样式分层、密度/快捷键/状态态/a11y 与文案清单
+│   ├── OPTIMIZATION-AUDIT.md             # 优化盘点：30 条收益/成本排序与实测基线
 │   ├── PRD.md                            # 产品需求与协议说明
-│   └── PACKAGING.md                      # macOS / Windows / Android 详细打包与接入说明
+│   ├── PRD_V3.md                         # V3 迭代需求
+│   ├── PRD_EPHEMERAL_LAN_SYNC.md         # 局域网协同同步需求
+│   ├── PACKAGING.md                      # macOS / Windows / Android 详细打包与接入说明
+│   └── tasks/                            # PRD 任务拆解与后端任务清单
 └── .github/workflows/release.yml         # v* 标签触发的三端云端自动构建与 Release 发布
 ```
 
 ---
 
-## 3. 快速开始（本地开发与联调）
+## 4. 快速开始（本地开发与联调）
 
-### 3.1 基础依赖
+### 4.1 基础依赖
 - **Python 3.11+**：创建虚拟环境并安装开发测试依赖
   ```bash
   cd backend
@@ -145,13 +182,13 @@ pixelflow-studio/
   ```
 - **Rust 工具链**（可选，仅运行 `--tauri` 桌面外壳或原生打包时需要）：参考 <https://rustup.rs/>。
 
-### 3.2 下载离线 AI 模型权重
+### 4.2 下载离线 AI 模型权重
 首次运行分类与以文搜图前，拉取 YuNet 与 SigLIP2 模型文件至 `backend/assets/models/`：
 ```bash
 backend/.venv/bin/python scripts/download_models.py
 ```
 
-### 3.3 启动本地联调
+### 4.3 启动本地联调
 ```bash
 # 1. 标准模式：启动 FastAPI (127.0.0.1:8000) + Vite Web UI (http://127.0.0.1:1420)
 python3 scripts/dev.py
@@ -170,7 +207,7 @@ python3 scripts/dev.py --library-root ~/Pictures/MyAlbum --port 8001
 
 ---
 
-## 4. 自动化测试与验证
+## 5. 自动化测试与验证
 
 ```bash
 # 1. 后端单元测试与接口测试
@@ -188,7 +225,7 @@ backend/.venv/bin/python scripts/verify_backend.py
 
 ---
 
-## 5. 跨端构建与发布（macOS / Windows / Android）
+## 6. 跨端构建与发布（macOS / Windows / Android）
 
 仓库内置完整多端打包流水线，本地与 CI 均支持一键出包：
 

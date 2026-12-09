@@ -1,0 +1,247 @@
+/* ==========================================================================
+ * 直方图：可交互影调分区与通道控制
+ * ========================================================================== */
+
+/* Interactive Histogram (Photoshop / Camera Raw Style) */
+
+.hist-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.hist-inspector {
+  background: rgba(11, 14, 20, 0.72);
+  border: 1px solid var(--border-subtle);
+  border-radius: 9px;
+  padding: 8px 10px;
+}
+
+.hist-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  min-height: 20px;
+}
+
+.hist-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-weight: 600;
+}
+
+.hist-live-pill {
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: rgba(59, 130, 246, 0.2);
+  border: 1px solid rgba(96, 165, 250, 0.4);
+  color: #93c5fd;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.hist-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.hist-mini-btn {
+  height: 19px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-secondary);
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.hist-mini-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.14);
+  color: var(--text-primary);
+}
+
+.hist-mini-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.hist-channel-row {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 3px;
+  background: rgba(255, 255, 255, 0.04);
+  padding: 2px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.hist-ch-btn {
+  height: 18px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.hist-ch-btn.active {
+  background: rgba(59, 130, 246, 0.28);
+  color: #e2e8f0;
+}
+
+.hist-canvas-wrap {
+  position: relative;
+  width: 100%;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: #080b11;
+}
+
+.hist-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+}
+
+.hist-canvas.editable {
+  cursor: ew-resize;
+}
+
+.hist-clip-tri {
+  position: absolute;
+  top: 3px;
+  font-size: 9px;
+  line-height: 1;
+  color: rgba(148, 163, 184, 0.32);
+  pointer-events: auto;
+  user-select: none;
+}
+
+.hist-clip-tri.left { left: 5px; }
+
+.hist-clip-tri.right { right: 5px; }
+
+.hist-clip-tri.left.warn {
+  color: #38bdf8;
+  text-shadow: 0 0 8px rgba(56, 189, 248, 0.7);
+}
+
+.hist-clip-tri.right.warn {
+  color: var(--rose-text);
+  text-shadow: 0 0 8px rgba(248, 113, 113, 0.7);
+}
+
+.hist-zone-strip {
+  display: flex;
+  gap: 2px;
+  width: 100%;
+}
+
+.hist-zone-chip {
+  position: relative;
+  height: 20px;
+  padding: 0;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  touch-action: none;
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
+}
+
+.hist-zone-chip.editable {
+  cursor: ew-resize;
+}
+
+.hist-zone-chip.active {
+  background: rgba(59, 130, 246, 0.24);
+  border-color: rgba(96, 165, 250, 0.65);
+  color: #eff6ff;
+}
+
+.hist-zone-chip.changed::after {
+  content: "";
+  position: absolute;
+  bottom: 2px;
+  width: 4px;
+  height: 2px;
+  border-radius: 99px;
+  background: #60a5fa;
+}
+
+.hist-footer {
+  min-height: 15px;
+  font-size: 10px;
+  display: flex;
+  align-items: center;
+}
+
+.hist-tip-active {
+  color: #93c5fd;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hist-tip-muted {
+  color: var(--text-muted);
+}
+
+.hist-clip-stats {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+}
+
+.hist-clip-stats .warn-blue { color: #38bdf8; }
+
+.hist-clip-stats .warn-red { color: var(--rose-text); }
+
+/* --------------------------------------------------------------------------
+ * 统一设计语言（直方图）：卡片圆角 / 通道按钮高度
+ * -------------------------------------------------------------------------- */
+.hist-card {
+  border-radius: var(--radius-md);
+}
+
+.hist-ch-btn,
+.hist-mini-btn {
+  height: var(--control-h-sm);
+  border-radius: var(--radius-xs);
+}
+
+.hist-zone-chip {
+  min-height: var(--control-h-sm);
+  border-radius: var(--radius-sm);
+}
+
+@media (max-width: 1024px) {
+  .hist-zone-strip {
+    flex-wrap: wrap;
+  }
+}

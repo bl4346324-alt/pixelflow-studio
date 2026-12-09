@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { AuthGatePage } from "./components/AuthGatePage";
 import { ServerConnectionModal } from "./components/Modals";
+import { ErrorState } from "./components/states/ErrorState";
 import { isMobileDeviceOrViewport, useMobileViewport } from "./hooks/useMobileViewport";
 import { WorkspacePage } from "./pages/WorkspacePage";
 import {
@@ -32,6 +33,7 @@ export const App: React.FC = () => {
   const isMobileViewport = useMobileViewport();
   const [backendReady, setBackendReady] = useState(false);
   const [bootStatusText, setBootStatusText] = useState("正在连接本地后端与 AI 引擎...");
+  const [bootError, setBootError] = useState<string | null>(null);
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [authChecking, setAuthChecking] = useState(true);
@@ -138,6 +140,7 @@ export const App: React.FC = () => {
 
     const boot = async () => {
       try {
+        setBootError(null);
         await resolveServerBridge();
         if (cancelled) return;
         const health = await api.getHealth();
@@ -271,6 +274,7 @@ export const App: React.FC = () => {
         }
         setBackendReady(false);
         setAuthChecking(false);
+        setBootError(String(err));
         setBootStatusText(`无法连接桌面后端 (${String(err)})`);
       }
     };
@@ -312,6 +316,35 @@ export const App: React.FC = () => {
           </p>
         </div>
       </div>
+    );
+  }
+
+  if (!authUser && !backendReady && bootError) {
+    return (
+      <>
+        <div className={`auth-gate-shell ${isMobileViewport ? "mobile-auth-shell" : ""}`}>
+          <div className={`auth-card ${isMobileViewport ? "mobile-auth-card" : ""}`} style={{ padding: "24px" }}>
+            <ErrorState
+              title="本地服务连接失败"
+              description={bootStatusText}
+              detail={bootError}
+              onRetry={() => setBootEpoch((v) => v + 1)}
+              retryLabel="重试连接后端"
+            />
+            <div style={{ display: "flex", justifyContent: "center", gap: "8px", marginTop: "12px" }}>
+              <button type="button" className="btn btn-sm" onClick={() => setServerModalOpen(true)}>
+                📡 配置服务端地址
+              </button>
+            </div>
+          </div>
+        </div>
+        <ServerConnectionModal
+          open={serverModalOpen}
+          isMobile={isMobileViewport}
+          onClose={() => setServerModalOpen(false)}
+          onConnected={() => setBootEpoch((v) => v + 1)}
+        />
+      </>
     );
   }
 

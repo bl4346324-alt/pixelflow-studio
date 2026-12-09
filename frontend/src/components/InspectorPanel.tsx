@@ -14,6 +14,7 @@ import type {
   UpdateMetadataPayload,
 } from "../types/pixelflow";
 import { InteractiveHistogram } from "./InteractiveHistogram";
+import { EmptyState } from "./states/EmptyState";
 
 interface InspectorPanelProps {
   photo: PhotoRecord | null;
@@ -147,11 +148,12 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
   if (!photo || !draftParams) {
     return (
-      <aside className="inspector">
-        <div className="empty-state" style={{ marginTop: "60px" }}>
-          <div style={{ fontSize: "26px" }}>🎛️</div>
-          <div>请点击左侧或画廊中的任意照片查看 EXIF 与 AI 调色面板</div>
-        </div>
+      <aside className="inspector" aria-label="照片检查器">
+        <EmptyState
+          icon="🎛️"
+          title="尚未选择照片"
+          description="请点击左侧或画廊中的任意照片，查看 EXIF、直方图与 AI 调色面板。"
+        />
       </aside>
     );
   }
@@ -175,7 +177,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const lutPct = Math.round((draftParams.lut_intensity ?? 0.65) * 100);
 
   return (
-    <aside className="inspector">
+    <aside className="inspector" aria-label="照片检查器">
       {/* 0. PS 风格交互式直方图（与下方微调滑块与对比精修浮窗实时同步） */}
       <div className="insp-section" style={{ paddingTop: "10px", paddingBottom: "10px" }}>
         <InteractiveHistogram
@@ -506,18 +508,23 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
       <div className="insp-section">
         <div className="insp-title-row">
           <span className="insp-title">双模修图引擎</span>
-          <span
+          <button
+            type="button"
             className={`status-pill ${envReady ? "ready" : "error"}`}
             style={{ height: "22px", fontSize: "10.5px", padding: "0 8px" }}
             onClick={onOpenEnvCheck}
+            aria-haspopup="dialog"
+            aria-label={`环境自检：${envReport?.badge_label || "探测中"}`}
           >
             {envReport?.badge_label || "探测中"}
-          </span>
+          </button>
         </div>
 
         <div className="engine-switch">
           <button
+            type="button"
             className={`engine-opt ${activeEngine === "builtin" ? "active-a" : ""}`}
+            aria-pressed={activeEngine === "builtin"}
             onClick={() => onApplyPreset(activePreset, "builtin", aiAdaptEnabled)}
           >
             <div className="engine-opt-title">
@@ -528,6 +535,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           </button>
 
           <button
+            type="button"
+            aria-pressed={activeEngine === "agent_ps"}
             className={`engine-opt ${activeEngine === "agent_ps" ? "active-b" : ""} ${
               !envReady ? "disabled" : ""
             }`}
@@ -661,8 +670,18 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             {presets.map((preset) => (
               <div
                 key={preset.id}
+                role="button"
+                tabIndex={0}
+                aria-pressed={activePreset === preset.id}
+                aria-label={`调色方案 ${preset.name}`}
                 className={`preset-card ${activePreset === preset.id ? "active" : ""}`}
                 onClick={() => onApplyPreset(preset.id, targetEngine, aiAdaptEnabled)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    onApplyPreset(preset.id, targetEngine, aiAdaptEnabled);
+                  }
+                }}
               >
                 <img
                   className="preset-preview"
@@ -672,7 +691,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 <div className="preset-info">
                   <div className="preset-name">
                     <span>{preset.name}</span>
-                    {activePreset === preset.id && <span style={{ color: "#60a5fa" }}>●</span>}
+                    {activePreset === preset.id && <span style={{ color: "var(--accent-text)" }}>●</span>}
                   </div>
                   <div className="preset-desc" title={preset.description}>
                     {preset.description}
@@ -692,6 +711,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             <label className="switch" title="开启后基于直方图、色温及 YuNet 人脸掩码自动补偿参数">
               <input
                 type="checkbox"
+                aria-label="AI 动态算参"
                 checked={aiAdaptEnabled}
                 onChange={(e) => {
                   const val = e.target.checked;
@@ -752,6 +772,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   </div>
                   <input
                     type="range"
+                    aria-label={s.label}
                     min={s.min}
                     max={s.max}
                     step={s.step}
@@ -771,6 +792,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               </div>
               <input
                 type="range"
+                aria-label="3D LUT 混合强度"
                 min={0}
                 max={100}
                 step={1}

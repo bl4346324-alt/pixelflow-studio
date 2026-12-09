@@ -3,6 +3,8 @@ import { getPhotoFileUrl } from "../services/api";
 import type { CullStatus, GalleryCardItem, GradingParams, PresetCard } from "../types/pixelflow";
 import { buildGalleryDisplayItems, extractBurstGroups, pickCompareSubset } from "../utils/culling";
 import { LiveGradedImage } from "./LiveGradedImage";
+import { EmptyState } from "./states/EmptyState";
+import { ErrorState } from "./states/ErrorState";
 
 export type ViewMode = "masonry" | "grid" | "compare";
 
@@ -41,6 +43,10 @@ interface GalleryViewProps {
   onToggleBatchCheck: (cardKey: string) => void;
   onResetFilters: () => void;
   onDropFilesUpload: (files: FileList) => void;
+  loading?: boolean;
+  error?: boolean;
+  errorDetail?: string | null;
+  onRetry?: () => void;
 }
 
 export const GalleryView: React.FC<GalleryViewProps> = ({
@@ -71,6 +77,10 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
   onToggleBatchCheck,
   onResetFilters,
   onDropFilesUpload,
+  loading = false,
+  error = false,
+  errorDetail = null,
+  onRetry,
 }) => {
   const [draggingExternalFiles, setDraggingExternalFiles] = useState(false);
   const [draggingPhotoId, setDraggingPhotoId] = useState<string | null>(null);
@@ -132,22 +142,31 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
             <option value="builtin">仅看 引擎 A (内置极速)</option>
           </select>
           <button
+            type="button"
             className={`btn btn-sm ${collapseBursts ? "btn-toggle-active" : ""}`}
             onClick={onToggleCollapseBursts}
+            aria-pressed={collapseBursts}
             title="同组连拍折叠为最佳封面卡，支持展开并排对比 (FR-302)"
           >
             🎞️ 连拍折叠{burstGroups.length > 0 ? ` (${burstGroups.length}组)` : ""}
           </button>
-          <button className="btn btn-sm" onClick={onToggleBatchMode} title="勾选 2~4 张并排对比或批量导出">
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={onToggleBatchMode}
+            aria-pressed={batchMode}
+            title="勾选 2~4 张并排对比或批量导出"
+          >
             ☑️ {batchMode ? "退出多选" : "多选"}
           </button>
           {batchMode && (
-            <button className="btn btn-sm" onClick={onSelectAllBatch}>
+            <button type="button" className="btn btn-sm" onClick={onSelectAllBatch}>
               全选当前
             </button>
           )}
           {checkedCompareCards.length >= 2 && (
             <button
+              type="button"
               className="btn btn-sm btn-primary"
               disabled={checkedCompareCards.length > 4}
               onClick={() => onCompareCards(checkedCompareCards.slice(0, 4))}
@@ -158,20 +177,29 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
           )}
         </div>
 
-        <div className="segmented" role="tablist">
+        <div className="segmented" role="tablist" aria-label="图库视图切换">
           <button
+            type="button"
+            role="tab"
+            aria-selected={viewMode === "masonry"}
             className={`seg-btn ${viewMode === "masonry" ? "active" : ""}`}
             onClick={() => onChangeViewMode("masonry")}
           >
             ▤ 瀑布流
           </button>
           <button
+            type="button"
+            role="tab"
+            aria-selected={viewMode === "grid"}
             className={`seg-btn ${viewMode === "grid" ? "active" : ""}`}
             onClick={() => onChangeViewMode("grid")}
           >
             ⊞ 等高网格
           </button>
           <button
+            type="button"
+            role="tab"
+            aria-selected={viewMode === "compare"}
             className={`seg-btn ${viewMode === "compare" ? "active" : ""}`}
             onClick={() => onChangeViewMode("compare")}
           >
@@ -181,17 +209,40 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
       </div>
 
       <div className={`gallery-scroll ${viewMode === "compare" ? "hidden" : ""} ${batchMode ? "batch-mode" : ""}`}>
-        {cards.length === 0 ? (
-          <div className="empty-state">
-            <div style={{ fontSize: "32px" }}>🔍</div>
-            <div style={{ fontSize: "14px", fontWeight: 600, color: "var(--text-primary)" }}>当前视图暂无照片</div>
-            <div style={{ fontSize: "12px" }}>
-              可将本地照片直接拖入此窗口，或将照片拷贝到图库根目录下的 <code>Inbox_Mobile/</code> 自动触发离线识别与归档。
-            </div>
-            <button className="btn btn-sm" onClick={onResetFilters}>
-              重置筛选条件
-            </button>
+        {cards.length === 0 && loading ? (
+          <div className="gallery-skeleton-grid" role="status" aria-live="polite" aria-busy="true">
+            <span className="sr-only">正在加载图库照片…</span>
+            {Array.from({ length: 6 }).map((_, idx) => (
+              <div key={idx} className="gallery-skeleton-card" aria-hidden="true">
+                <div className="gallery-skeleton-thumb" />
+                <div className="gallery-skeleton-meta">
+                  <div className="gallery-skeleton-line" />
+                  <div className="gallery-skeleton-line short" />
+                </div>
+              </div>
+            ))}
           </div>
+        ) : cards.length === 0 && error ? (
+          <ErrorState
+            title="图库照片加载失败"
+            description="本地后端可能尚未就绪，或网络/服务端地址不可达。"
+            detail={errorDetail}
+            onRetry={onRetry}
+            retryLabel="重新加载照片"
+          />
+        ) : cards.length === 0 ? (
+          <EmptyState
+            icon="🔍"
+            title="当前视图暂无照片"
+            description={
+              <>
+                可将本地照片直接拖入此窗口，或将照片拷贝到图库根目录下的 <code>Inbox_Mobile/</code>{" "}
+                自动触发离线识别与归档。
+              </>
+            }
+            actionLabel="重置筛选条件"
+            onAction={onResetFilters}
+          />
         ) : (
           <div className={viewMode === "grid" ? "uniform-grid" : "masonry-grid"}>
             {displayItems.map((item) => {
@@ -226,6 +277,18 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
               return (
                 <div
                   key={card.key}
+                  role="button"
+                  tabIndex={0}
+                  aria-pressed={isSelected}
+                  aria-label={`照片 ${filename}${cullStatus === "pick" ? "，已精选" : ""}${
+                    cullStatus === "reject" ? "，已淘汰" : ""
+                  }`}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      onSelectCard(card);
+                    }
+                  }}
                   className={`photo-card ${isSelected ? "selected" : ""} ${
                     cullStatus === "pick" ? "cull-pick" : cullStatus === "reject" ? "cull-reject" : ""
                   } ${isBurstStack ? "burst-stack" : ""} ${
@@ -312,9 +375,20 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                       </div>
                       <div
                         className={`card-check ${isChecked ? "checked" : ""}`}
+                        role="checkbox"
+                        aria-checked={isChecked}
+                        aria-label="勾选加入对比或批量导出"
+                        tabIndex={0}
                         onClick={(e) => {
                           e.stopPropagation();
                           onToggleBatchCheck(card.key);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            onToggleBatchCheck(card.key);
+                          }
                         }}
                         title="勾选加入对比或批量导出"
                       >

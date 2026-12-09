@@ -8,6 +8,7 @@ import {
   testServerConnection,
 } from "../services/api";
 import { buildMobilePairingUrl, formatCountdown } from "../utils/pairing";
+import { useDialogA11y } from "../hooks/useDialogA11y";
 import type {
   AgentConfigUpdatePayload,
   AgentProvider,
@@ -74,6 +75,8 @@ export const EnvCheckModal: React.FC<{
     setTestResult(null);
   }, [open, agentConfig]);
 
+  const dialogRef = useDialogA11y<HTMLDivElement>(open, onClose);
+
   if (!open) return null;
 
   const activeGuidance = agentConfig?.hardware_guidance?.find((g) => g.id === provider);
@@ -90,13 +93,20 @@ export const EnvCheckModal: React.FC<{
 
   return (
     <div className="modal-backdrop open" onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal wide">
+      <div
+        className="modal wide"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="pf-env-title"
+        tabIndex={-1}
+        ref={dialogRef}
+      >
         <div className="modal-header">
-          <div className="modal-title">
+          <div className="modal-title" id="pf-env-title">
             <span>🛡️ FR-300 环境自检与 AI + agent-desktop 接管配置</span>
             {report && <span className="mini-badge">耗时 {report.elapsed_ms}ms (&lt; 300ms)</span>}
           </div>
-          <button className="modal-close" onClick={onClose}>×</button>
+          <button type="button" className="modal-close" onClick={onClose} aria-label="关闭弹窗">×</button>
         </div>
 
         <div className="modal-body" style={{ maxHeight: "72vh", overflowY: "auto" }}>
@@ -429,14 +439,23 @@ export const CategoryConfigModal: React.FC<{
     if (config) setThreshold(config.confidence_threshold);
   }, [config]);
 
+  const dialogRef = useDialogA11y<HTMLDivElement>(open, onClose);
+
   if (!open || !config) return null;
 
   return (
     <div className="modal-backdrop open" onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal wide">
+      <div
+        className="modal wide"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="pf-category-title"
+        tabIndex={-1}
+        ref={dialogRef}
+      >
         <div className="modal-header">
-          <div className="modal-title">⚙️ 自定义分类规则与置信度配置 (FR-105 · config.yaml)</div>
-          <button className="modal-close" onClick={onClose}>×</button>
+          <div className="modal-title" id="pf-category-title">⚙️ 自定义分类规则与置信度配置 (FR-105 · config.yaml)</div>
+          <button type="button" className="modal-close" onClick={onClose} aria-label="关闭弹窗">×</button>
         </div>
 
         <div className="modal-body">
@@ -619,14 +638,23 @@ export const BatchExportModal: React.FC<{
     setOutputDir(defaultOutputDir);
   }, [defaultOutputDir]);
 
+  const dialogRef = useDialogA11y<HTMLDivElement>(open, onClose);
+
   if (!open) return null;
 
   return (
     <div className="modal-backdrop open" onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal">
+      <div
+        className="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="pf-export-title"
+        tabIndex={-1}
+        ref={dialogRef}
+      >
         <div className="modal-header">
-          <div className="modal-title">📤 批量导出高清成片 (FR-403)</div>
-          <button className="modal-close" onClick={onClose}>×</button>
+          <div className="modal-title" id="pf-export-title">📤 批量导出高清成片 (FR-403)</div>
+          <button type="button" className="modal-close" onClick={onClose} aria-label="关闭弹窗">×</button>
         </div>
 
         <div className="modal-body">
@@ -716,6 +744,8 @@ export const ProtocolModal: React.FC<{
       .catch(() => setProtocol(null));
   }, [open, photo?.id, engine, photo?.updated_at]);
 
+  const dialogRef = useDialogA11y<HTMLDivElement>(open, onClose);
+
   if (!open) return null;
 
   const content = !protocol
@@ -726,13 +756,20 @@ export const ProtocolModal: React.FC<{
 
   return (
     <div className="modal-backdrop open" onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal wide">
+      <div
+        className="modal wide"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="pf-protocol-title"
+        tabIndex={-1}
+        ref={dialogRef}
+      >
         <div className="modal-header">
-          <div className="modal-title">
+          <div className="modal-title" id="pf-protocol-title">
             <span>{"{ } 统一调色契约与 PS ExtendScript 编译器"}</span>
             <span className="mini-badge">FR-203 &amp; FR-302</span>
           </div>
-          <button className="modal-close" onClick={onClose}>×</button>
+          <button type="button" className="modal-close" onClick={onClose} aria-label="关闭弹窗">×</button>
         </div>
 
         <div className="modal-body">
@@ -791,14 +828,23 @@ export const WorkspaceTreeModal: React.FC<{
       .catch(() => setTreeText("无法读取目录树"));
   }, [open, libraryRoot, selectedPhoto?.updated_at]);
 
+  const dialogRef = useDialogA11y<HTMLDivElement>(open, onClose);
+
   if (!open) return null;
 
   return (
     <div className="modal-backdrop open" onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal wide">
+      <div
+        className="modal wide"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="pf-tree-title"
+        tabIndex={-1}
+        ref={dialogRef}
+      >
         <div className="modal-header">
-          <div className="modal-title">📁 本地物理目录直管规范 (PRD 2.2) &amp; 工作区切换</div>
-          <button className="modal-close" onClick={onClose}>×</button>
+          <div className="modal-title" id="pf-tree-title">📁 本地物理目录直管规范 (PRD 2.2) &amp; 工作区切换</div>
+          <button type="button" className="modal-close" onClick={onClose} aria-label="关闭弹窗">×</button>
         </div>
 
         <div className="modal-body">
@@ -871,6 +917,8 @@ export const DeleteConfirmModal: React.FC<{
   onDeleteRenderOnly: (photoId: string, engine: EngineType) => void;
   onDeletePhoto: (photoId: string, deleteOriginal: boolean) => void;
 }> = ({ card, isDeleting, onClose, onDeleteRenderOnly, onDeletePhoto }) => {
+  const dialogRef = useDialogA11y<HTMLDivElement>(Boolean(card), onClose);
+
   if (!card) return null;
 
   const { photo, engine } = card;
@@ -880,15 +928,22 @@ export const DeleteConfirmModal: React.FC<{
 
   return (
     <div className="modal-backdrop open" onClick={(e) => e.target === e.currentTarget && !isDeleting && onClose()}>
-      <div className="modal">
+      <div
+        className="modal"
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="pf-delete-title"
+        tabIndex={-1}
+        ref={dialogRef}
+      >
         <div className="modal-header">
-          <div className="modal-title">
+          <div className="modal-title" id="pf-delete-title">
             <span>🗑 删除确认</span>
             <span className={`mini-badge ${engine === "agent_ps" ? "ps" : engine === "builtin" ? "engine-a" : "raw-only"}`}>
               {engineLabel}
             </span>
           </div>
-          <button className="modal-close" onClick={onClose} disabled={isDeleting}>
+          <button type="button" className="modal-close" onClick={onClose} disabled={isDeleting} aria-label="关闭弹窗">
             ×
           </button>
         </div>
@@ -1077,6 +1132,8 @@ export const ServerConnectionModal: React.FC<{
     };
   }, [effectiveQrUrl, open, isMobile]);
 
+  const dialogRef = useDialogA11y<HTMLDivElement>(open, onClose);
+
   if (!open) return null;
 
   const activeBase = getConfiguredServerUrl() || getApiBase() || "同源服务（桌面/Vite 代理）";
@@ -1106,10 +1163,18 @@ export const ServerConnectionModal: React.FC<{
 
   return (
     <div className="modal-backdrop open" onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal" style={{ maxWidth: isMobile ? "520px" : "660px" }}>
+      <div
+        className="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="pf-server-title"
+        tabIndex={-1}
+        ref={dialogRef}
+        style={{ maxWidth: isMobile ? "520px" : "660px" }}
+      >
         <div className="modal-header">
-          <div className="modal-title">📡 桌面端服务与手机配对（局域网协同）</div>
-          <button className="modal-close" onClick={onClose}>×</button>
+          <div className="modal-title" id="pf-server-title">📡 桌面端服务与手机配对（局域网协同）</div>
+          <button type="button" className="modal-close" onClick={onClose} aria-label="关闭弹窗">×</button>
         </div>
 
         <div className="modal-body" style={{ display: "grid", gap: "12px" }}>

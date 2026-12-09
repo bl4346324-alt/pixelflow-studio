@@ -1,0 +1,430 @@
+/* ==========================================================================
+ * 右侧检查器：照片信息、双引擎、预设、AI 算参、微调滑杆
+ * ========================================================================== */
+
+.mini-badge.engine-a { background: rgba(14, 116, 144, 0.88); color: #a5f3fc; border-color: rgba(34, 211, 238, 0.45); }
+
+/* Right Inspector */
+
+.inspector {
+  background: var(--bg-panel);
+  border-left: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.insp-section {
+  padding: 13px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.insp-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.insp-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-secondary);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.photo-meta-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.photo-name {
+  font-size: 14px;
+  font-weight: 600;
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.path-chip {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  background: var(--bg-app);
+  border: 1px solid var(--border-subtle);
+  padding: 5px 8px;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  word-break: break-all;
+}
+
+.exif-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 6px;
+}
+
+.exif-cell {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  padding: 5px 8px;
+}
+
+.exif-k { font-size: 10px; color: var(--text-muted); }
+
+.exif-v { font-size: 11.5px; font-weight: 500; font-family: var(--font-mono); }
+
+.triage-box {
+  background: var(--amber-soft);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  border-radius: 8px;
+  padding: 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.triage-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+/* Engine Switcher */
+
+.engine-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.engine-opt {
+  padding: 8px 9px;
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  transition: all 0.15s;
+  text-align: left;
+  color: var(--text-primary);
+}
+
+.engine-opt:hover:not(.disabled) {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+}
+
+.engine-opt.active-a {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.engine-opt.active-b {
+  border-color: var(--ps-blue);
+  background: var(--ps-soft);
+}
+
+.engine-opt.disabled {
+  opacity: 0.48;
+  background: #14171d;
+  cursor: pointer;
+}
+
+.engine-opt-title {
+  font-size: 12px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.engine-opt-sub {
+  font-size: 10.5px;
+  color: var(--text-secondary);
+}
+
+/* FR-303 Lock Banner */
+
+.ps-lock-bar {
+  display: none;
+  flex-direction: column;
+  gap: 6px;
+  background: linear-gradient(135deg, rgba(0, 30, 54, 0.9), rgba(15, 23, 42, 0.95));
+  border: 1px solid rgba(49, 168, 255, 0.45);
+  border-radius: 8px;
+  padding: 9px 10px;
+  font-size: 11.5px;
+}
+
+.ps-lock-bar.active { display: flex; }
+
+.progress-track {
+  height: 5px;
+  background: rgba(255, 255, 255, 0.1);
+  border-radius: 99px;
+  overflow: hidden;
+}
+
+.progress-fill {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, #3b82f6, #31a8ff);
+  transition: width 0.25s ease;
+}
+
+/* Preset Cards FR-201 */
+
+.preset-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 7px;
+}
+
+.preset-card {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  overflow: hidden;
+  cursor: pointer;
+  transition: all 0.15s;
+  display: flex;
+  flex-direction: column;
+}
+
+.preset-card:hover {
+  border-color: var(--border-strong);
+}
+
+.preset-card.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.2);
+}
+
+.preset-preview {
+  width: 100%;
+  height: 64px;
+  background: #0a0c10;
+  display: block;
+  object-fit: cover;
+}
+
+.preset-info {
+  padding: 6px 8px;
+}
+
+.preset-name {
+  font-size: 11.5px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.preset-desc {
+  font-size: 10px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.screenshot-guard-card {
+  background: rgba(100, 116, 139, 0.12);
+  border: 1px dashed rgba(148, 163, 184, 0.35);
+  border-radius: 8px;
+  padding: 10px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* AI Auto Params FR-202 */
+
+.ai-card {
+  background: linear-gradient(135deg, rgba(99, 102, 241, 0.1), rgba(59, 130, 246, 0.06));
+  border: 1px solid rgba(99, 102, 241, 0.28);
+  border-radius: 8px;
+  padding: 9px 10px;
+  font-size: 11.5px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ai-notes {
+  color: #cbd5e1;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+/* Sliders */
+
+.slider-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.slider-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.slider-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11.5px;
+}
+
+.slider-label { color: var(--text-secondary); }
+
+.slider-val {
+  font-family: var(--font-mono);
+  color: var(--text-primary);
+  font-size: 11px;
+}
+
+/* Toggle Switch */
+
+.switch {
+  position: relative;
+  display: inline-block;
+  width: 32px;
+  height: 18px;
+}
+
+.switch input { opacity: 0; width: 0; height: 0; }
+
+.switch-slider {
+  position: absolute;
+  inset: 0;
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 99px;
+  cursor: pointer;
+  transition: 0.2s;
+}
+
+.switch-slider::before {
+  content: "";
+  position: absolute;
+  height: 12px;
+  width: 12px;
+  left: 3px;
+  bottom: 3px;
+  background: #fff;
+  border-radius: 50%;
+  transition: 0.2s;
+}
+
+.switch input:checked + .switch-slider {
+  background: var(--accent);
+}
+
+.switch input:checked + .switch-slider::before {
+  transform: translateX(14px);
+}
+
+/* Desktop GUI Agent Panel & Step Trace */
+
+.agent-gui-box {
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  border-radius: 8px;
+  padding: 8px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.agent-trace-list {
+  max-height: 170px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 2px;
+}
+
+.agent-trace-item {
+  background: rgba(10, 14, 22, 0.75);
+  border: 1px solid var(--border-subtle);
+  border-left: 2px solid var(--ps-blue);
+  border-radius: 5px;
+  padding: 5px 7px;
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+
+.agent-trace-item.err {
+  border-left-color: var(--rose);
+}
+
+/* --------------------------------------------------------------------------
+ * 统一设计语言（右侧检查器）：分区间距随密度 / 标题行节奏 / 分隔线
+ * -------------------------------------------------------------------------- */
+.inspector {
+  width: var(--inspector-w);
+  border-left: 1px solid var(--divider);
+}
+
+.insp-section {
+  padding: var(--insp-section-pad);
+  gap: var(--space-2);
+  border-bottom: 1px solid var(--divider);
+}
+
+.insp-title-row {
+  gap: var(--space-2);
+  min-height: var(--space-6);
+}
+
+.insp-title {
+  font-size: var(--font-size-md);
+}
+
+.path-chip,
+.triage-box,
+.ai-card,
+.screenshot-guard-card {
+  border-radius: var(--radius-md);
+}
+
+.slider-row {
+  gap: var(--space-1);
+}
+
+@media (max-width: 1280px) {
+  .insp-section {
+    padding: var(--space-3);
+  }
+}
+
+@media (max-width: 1024px) {
+  .insp-section {
+    padding: var(--space-2) var(--space-3);
+  }
+  .preset-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

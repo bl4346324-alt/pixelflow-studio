@@ -1,0 +1,16 @@
+/* PixelFlow Studio 样式聚合入口：按体系顺序加载，避免重复定义。
+ * tokens → base → layout → 各功能模块 → 移动端 → 登录页。
+ * 所有模块仅由本文件 @import，组件侧不再直接引用单文件 app.css。 */
+@import "./tokens.css";
+@import "./base.css";
+@import "./states.css";
+@import "./layout.css";
+@import "./topbar.css";
+@import "./sidebar.css";
+@import "./gallery.css";
+@import "./histogram.css";
+@import "./inspector.css";
+@import "./compare.css";
+@import "./modals.css";
+@import "./mobile.css";
+@import "./auth.css";
