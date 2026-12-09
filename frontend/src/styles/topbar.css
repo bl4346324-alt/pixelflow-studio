@@ -504,3 +504,52 @@
     padding: 0 7px;
   }
 }
+
+/* --------------------------------------------------------------------------
+ * 769–1099px 顶栏横向收缩：按优先级折叠低价值项，避免 `.topbar-right`
+ * 固有宽度把操作簇推出视口（769–1054 区间 +30~+254px）。
+ * 所有新增规则仅在 <1100 生效，1280 / 1440 外观保持零变化。
+ * -------------------------------------------------------------------------- */
+@media (max-width: 1099.98px) {
+  .topbar-right {
+    min-width: 0;
+  }
+
+  /* 账号 pill 收紧为头像图标，display_name / 离线 / 退出一律隐藏；
+   * 按钮原有 aria-label 仍提供「账号 X，点击退出登录」的可访问名。 */
+  .auth-user-name,
+  .auth-offline-tag,
+  .auth-logout-label {
+    display: none;
+  }
+
+  .auth-user-pill::before {
+    content: "👤";
+    font-size: var(--font-size-sm);
+    line-height: 1;
+  }
+}
+
+/* 密度切换整组让位（其文字在 1280 已隐藏），保留在 1050 以上。 */
+@media (max-width: 1050px) {
+  .density-toggle {
+    display: none;
+  }
+}
+
+/* 快捷键按钮让位；`?` 快捷键仍可打开帮助。 */
+@media (max-width: 950px) {
+  .topbar-help-btn {
+    display: none;
+  }
+}
+
+/* 环境自检徽标只留状态点，宽度不再随文案抖动；aria-label 保留完整状态。 */
+@media (max-width: 900px) {
+  .topbar-env-pill {
+    min-width: 0;
+  }
+  .topbar-env-pill > span:not(.pulse-dot) {
+    display: none;
+  }
+}
