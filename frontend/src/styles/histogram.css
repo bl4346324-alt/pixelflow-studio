@@ -142,7 +142,7 @@
 }
 
 .hist-clip-tri.right.warn {
-  color: #f87171;
+  color: var(--rose-text);
   text-shadow: 0 0 8px rgba(248, 113, 113, 0.7);
 }
 
@@ -220,7 +220,7 @@
 
 .hist-clip-stats .warn-blue { color: #38bdf8; }
 
-.hist-clip-stats .warn-red { color: #f87171; }
+.hist-clip-stats .warn-red { color: var(--rose-text); }
 
 /* --------------------------------------------------------------------------
  * 统一设计语言（直方图）：卡片圆角 / 通道按钮高度

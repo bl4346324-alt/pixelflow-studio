@@ -14,11 +14,11 @@
 | 后端分类/调色/选片 | `backend/app/{classifier,grading,culling}` | 2,403 |
 | 后端 Agent/鉴权 | `backend/app/{agent,auth}` | 3,304 |
 
-**统计**：发现项 30 条 ｜ 快赢 22 条 ｜ 长线 8 条 ｜ 覆盖前端 20 条、后端 10 条。排序索引见下表，详细条目在后文。
+**统计**：发现项 30 条 ｜ 快赢 22 条 ｜ 长线 8 条 ｜ 覆盖前端 20 条、后端 10 条；其中第 01 条（对比度）已在本分支修复。排序索引见下表，详细条目在后文。
 
 | # | 标签 | 条目 | 收益 | 成本 | 收益/成本 |
 | ---: | --- | --- | ---: | ---: | ---: |
-| 01 | 快赢 | 次要文字 `--text-muted` 对比度不足 4.5:1 | 4 | 1 | 4.00 |
+| 01 | 快赢 | 次要文字 `--text-muted` 对比度不足 4.5:1（本分支已修复） | 4 | 1 | 4.00 |
 | 02 | 快赢 | `/api/sd-import/status` 单发 160.8ms，启动即调用 | 3 | 1 | 3.00 |
 | 03 | 快赢 | 首屏请求编排：125 张缩略图 + 6 个预设预览并发互相挤占 | 5 | 2 | 2.50 |
 | 04 | 快赢 | 缩略图缺宽高占位与异步解码，冷滚掉帧 | 4 | 2 | 2.00 |
@@ -51,16 +51,17 @@
 
 ---
 
-## 01. 【快赢】次要文字 `--text-muted` 对比度不足 4.5:1
+## 01. 【快赢】次要文字 `--text-muted` 对比度不足 4.5:1（本分支已修复）
 
 - **模块**：前端样式 / tokens 与全站次要文字。
-- **问题**：`--text-muted: #64748b`（`frontend/src/styles/tokens.css:16`）在深色面板上实测对比度：`bg-app #0c0e12` 4.06:1、`bg-panel #12151b` 3.84:1、`bg-card #1d222b` 3.35:1、`bg-elevated #181c24` 3.59:1，均低于 WCAG AA 对正文 4.5:1 的要求；`--accent #3b82f6` 在 `bg-card` 为 4.34:1、`--rose #ef4444` 为 4.24:1，也卡在临界线以下。该 token 被用于文件名说明、EXIF 标签、状态栏、提示文案等大量小字号位置。
-- **改法**：把 `--text-muted` 提升到约 `#8b98ab`（对 `bg-card` ≈ 4.6:1），或保留 token 但限定仅用于 ≥14px/600 字重的装饰性文字；`--accent`/`--rose` 在纯文字场景改用 `#60a5fa`/`#f87171`，图标/边框可继续用原值。状态色同时保留图标或文字前缀（现有 `✕ 淘汰`/`⚠️ 模糊` 已是正确做法）。
-- **预计收益**：直接满足任务要求的「正文/次要文字 ≥ 4.5:1」，覆盖全站上百处小字，读屏/低视力用户与强光环境可读性明显提升。
-- **成本风险**：1 个 token 改动 + 局部色值替换，`pnpm build` 即可验证；风险是视觉上整体变亮一档，需在 1440/390 两张截图确认无「发灰」观感问题。
-- **估分**：收益 4 / 成本 1 = **4.00**。
+- **问题**：改版前 `--text-muted` 为 `#64748b`，在深色面板上实测仅 `bg-app #0c0e12` 4.06:1、`bg-panel #12151b` 3.84:1、`bg-card #1d222b` 3.35:1、`bg-elevated #181c24` 3.59:1，低于 WCAG AA 4.5:1；`--accent #3b82f6`（`bg-card` 4.34:1）与 `--rose #ef4444`（4.24:1）作纯文字同样临界。该 token 覆盖文件名说明、EXIF 标签、状态栏等大量小字号位置。
+- **改法**：已在本分支实施——`--text-muted` 抬到 `#8b98ab`（`frontend/src/styles/tokens.css:17`）；新增文字专用 `--accent-text: #60a5fa`、`--rose-text: #f87171`（`frontend/src/styles/tokens.css:22-23`），并把原硬编码文字色替换为 token（`frontend/src/styles/auth.css:106`、`frontend/src/styles/sidebar.css:155`、`frontend/src/styles/topbar.css:331`、`frontend/src/styles/histogram.css:145` 与 `:223`、`frontend/src/components/InspectorPanel.tsx:694`）；图标/边框仍用原 `--accent`/`--rose`，不改变视觉层级。
+- **预计收益**：已实测——浏览器 DOM 断言复核 `--text-muted` → `bg-app` 6.60:1、`bg-panel` 6.25:1、`bg-card` 5.45:1、`bg-elevated` 5.83:1、`bg-hover` 4.92:1；`--accent-text` 6.28:1、`--rose-text` 5.77:1（`bg-card` 基准）。全站小字达到 WCAG AA，读屏/低视力与强光环境可读性提升。
+- **成本风险**：改 1 个 token + 6 处文字字面量，`pnpm typecheck`/`pnpm build` 均通过（`✓ built in 549ms`）；深色界面小字略亮，重拍 1440/390 截图整体观感不变（深色像素 50% vs 改版前 51%）。
+- **估分**：收益 4 / 成本 1 = **4.00**（已完成）。
 
 ---
+
 
 ## 02. 【快赢】`/api/sd-import/status` 单发 160.8ms，启动即调用
 
@@ -382,7 +383,7 @@
 ## 附：方法与范围说明
 
 1. **行号来源**：全部基于本分支 `feat/opt-ui-revamp` 当前代码，写盘前用 `grep -n` / `sed -n` 逐条核对；基线为 `57805ca`（v0.3.0）。
-2. **已在本分支完成的基线项**（不属于上述待办）：`app.css` 3,373 行拆分为 14 个模块 + tokens；补齐 1280/1024/768/390 断点（原仅 2 处 `@media`）；新增 `ErrorBoundary` 与空/加载/错误态组件；`useDensity` + `?`/`[`/`]`/`1`/`2`/`3` 快捷键；`:focus-visible`、`prefers-reduced-motion`、skip-link、`role="dialog"` + 焦点陷阱/还原等基础 a11y。
+2. **已在本分支完成的基线项**（不属于上述待办）：`app.css` 3,373 行拆分为 14 个模块 + tokens；补齐 1280/1024/768/390 断点（原仅 2 处 `@media`）；新增 `ErrorBoundary` 与空/加载/错误态组件；`useDensity` + `?`/`[`/`]`/`1`/`2`/`3` 快捷键；`:focus-visible`、`prefers-reduced-motion`、skip-link、`role="dialog"` + 焦点陷阱/还原等基础 a11y；对比度：`--text-muted` #64748b→#8b98ab（`bg-card` 3.35→5.45:1），新增 `--accent-text`/`--rose-text` 文字变体并替换硬编码文字色（`frontend/src/styles/tokens.css:17`、`frontend/src/styles/tokens.css:22-23`）。
 3. **本盘点未做事项**：未实现上述 30 条优化（除第 3 节 UI 改版范围内的样式/无障碍基线），未改 `backend/**`、`frontend/src-tauri/**`、`scripts/**`、`.github/**`、`*.conf.json`、`package.json` scripts/deps、`vite.config.ts`，未新增依赖。
 4. **复现命令**：`cd frontend && pnpm typecheck && pnpm build`；行号核对可用 `grep -n "<关键字>" <文件>`。
 

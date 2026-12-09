@@ -13,10 +13,14 @@
   --border-strong: rgba(255, 255, 255, 0.14);
   --text-primary: #f1f5f9;
   --text-secondary: #94a3b8;
-  --text-muted: #64748b;
+  /* 次要文字：在 bg-app/bg-panel/bg-card/bg-elevated 上对比度 6.60/6.25/5.45/5.83:1（WCAG AA ≥4.5） */
+  --text-muted: #8b98ab;
   --accent: #3b82f6;
   --accent-hover: #2563eb;
   --accent-soft: rgba(59, 130, 246, 0.16);
+  /* 文字专用变体：原 accent/rose 仅满足图标与边框，正文小字改用高对比版本 */
+  --accent-text: #60a5fa;
+  --rose-text: #f87171;
   --ps-blue: #31a8ff;
   --ps-soft: rgba(49, 168, 255, 0.15);
   --emerald: #10b981;

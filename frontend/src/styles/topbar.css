@@ -328,7 +328,7 @@
 .status-pill.error {
   background: var(--rose-soft);
   border-color: rgba(239, 68, 68, 0.35);
-  color: #f87171;
+  color: var(--rose-text);
 }
 
 .pulse-dot {

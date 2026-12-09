@@ -691,7 +691,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 <div className="preset-info">
                   <div className="preset-name">
                     <span>{preset.name}</span>
-                    {activePreset === preset.id && <span style={{ color: "#60a5fa" }}>●</span>}
+                    {activePreset === preset.id && <span style={{ color: "var(--accent-text)" }}>●</span>}
                   </div>
                   <div className="preset-desc" title={preset.description}>
                     {preset.description}
