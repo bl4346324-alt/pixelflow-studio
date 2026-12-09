@@ -13,8 +13,12 @@ import {
   WorkspaceTreeModal,
 } from "../components/Modals";
 import { SdImportModal } from "../components/SdImportModal";
+import { ShortcutHelp } from "../components/ShortcutHelp";
 import { Sidebar, type CullScope, type NavScope } from "../components/Sidebar";
 import { TopBar } from "../components/TopBar";
+import { ErrorBoundary } from "../components/ErrorBoundary";
+import { useDialogA11y } from "../hooks/useDialogA11y";
+import { useDensity } from "../hooks/useDensity";
 import { useMobileViewport } from "../hooks/useMobileViewport";
 import { extractBurstGroups, pickCompareSubset } from "../utils/culling";
 import {
@@ -123,6 +127,17 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   const isMobileViewport = useMobileViewport();
 
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  // 改版新增：快捷键帮助、三栏折叠、首屏加载与密度（纯展示层状态）
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
+  const [photosLoading, setPhotosLoading] = useState(true);
+  const [photosLoadedOnce, setPhotosLoadedOnce] = useState(false);
+  const [photosError, setPhotosError] = useState<string | null>(null);
+  const { density, setDensity } = useDensity();
+  const setupDialogRef = useDialogA11y<HTMLDivElement>(Boolean(needsLibrarySetup), () => {
+    // 图库目录绑定弹窗为强制步骤，Esc 不关闭，仅保留焦点管理
+  });
   const fileInputRef = useRef<HTMLInputElement>(null);
   const hasConnectedOnceRef = useRef(false);
   const isMobileViewportRef = useRef(isMobileViewport);
@@ -165,59 +180,69 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   }, []);
 
   const loadPhotos = useCallback(async () => {
-    if (searchQuery.trim()) {
-      const t0 = performance.now();
-      try {
-        const cullFilter: CullStatus | undefined =
-          cullScope === "pick" || cullScope === "reject" ? cullScope : undefined;
-        const res = await api.searchPhotos(
-          searchQuery.trim(),
-          50,
-          activeScope === "截图与文档",
-          cullFilter
-        );
-        setSearchLatencyMs(performance.now() - t0);
-        const scores: Record<string, number> = {};
-        const items: PhotoRecord[] = [];
-        for (const hit of res.hits) {
-          scores[hit.photo.id] = hit.score;
-          items.push(hit.photo);
+    setPhotosLoading(true);
+    try {
+      if (searchQuery.trim()) {
+        const t0 = performance.now();
+        try {
+          const cullFilter: CullStatus | undefined =
+            cullScope === "pick" || cullScope === "reject" ? cullScope : undefined;
+          const res = await api.searchPhotos(
+            searchQuery.trim(),
+            50,
+            activeScope === "截图与文档",
+            cullFilter
+          );
+          setSearchLatencyMs(performance.now() - t0);
+          const scores: Record<string, number> = {};
+          const items: PhotoRecord[] = [];
+          for (const hit of res.hits) {
+            scores[hit.photo.id] = hit.score;
+            items.push(hit.photo);
+          }
+          setSearchScores(scores);
+          setPhotos(items);
+          setPhotosError(null);
+          setPhotosLoadedOnce(true);
+          return;
+        } catch (err) {
+          setPhotosError(String(err));
+          pushToast("语义搜图失败", String(err), "warn");
         }
-        setSearchScores(scores);
-        setPhotos(items);
-        return;
-      } catch (err) {
-        pushToast("语义搜图失败", String(err), "warn");
       }
+
+      setSearchScores(null);
+      setSearchLatencyMs(null);
+
+      const queryParams: Parameters<typeof api.listPhotos>[0] = {
+        engine: engineFilter,
+        limit: 300,
+      };
+      if (activeMonth) {
+        queryParams.year_month = activeMonth;
+      } else if (activeScope === "截图与文档") {
+        queryParams.only_hidden = true;
+      } else if (activeScope !== "all_main") {
+        queryParams.category = activeScope;
+      }
+
+      if (cullScope === "pick" || cullScope === "reject") {
+        queryParams.cull_status = cullScope;
+      } else if (cullScope === "ai_recommended") {
+        queryParams.ai_recommended = true;
+      } else if (cullScope === "suspect") {
+        queryParams.suspect_reject = true;
+      } else if (cullScope === "blur" || cullScope === "exposure" || cullScope === "eyes_closed") {
+        queryParams.reject_reason = cullScope;
+      }
+
+      const res = await api.listPhotos(queryParams);
+      setPhotos(res.items);
+      setPhotosError(null);
+      setPhotosLoadedOnce(true);
+    } finally {
+      setPhotosLoading(false);
     }
-
-    setSearchScores(null);
-    setSearchLatencyMs(null);
-
-    const queryParams: Parameters<typeof api.listPhotos>[0] = {
-      engine: engineFilter,
-      limit: 300,
-    };
-    if (activeMonth) {
-      queryParams.year_month = activeMonth;
-    } else if (activeScope === "截图与文档") {
-      queryParams.only_hidden = true;
-    } else if (activeScope !== "all_main") {
-      queryParams.category = activeScope;
-    }
-
-    if (cullScope === "pick" || cullScope === "reject") {
-      queryParams.cull_status = cullScope;
-    } else if (cullScope === "ai_recommended") {
-      queryParams.ai_recommended = true;
-    } else if (cullScope === "suspect") {
-      queryParams.suspect_reject = true;
-    } else if (cullScope === "blur" || cullScope === "exposure" || cullScope === "eyes_closed") {
-      queryParams.reject_reason = cullScope;
-    }
-
-    const res = await api.listPhotos(queryParams);
-    setPhotos(res.items);
   }, [activeScope, cullScope, activeMonth, engineFilter, searchQuery, pushToast]);
 
   useEffect(() => {
@@ -681,8 +706,9 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   }, [isMobileViewport, galleryCards, selectedCard]);
 
   // 键盘快捷键：Space 按住看原图，←/→ 切图，P/X/U 极速审片 (FR-304)
+  // 改版扩展：? 帮助、[ / ] 折叠三栏、1/2/3 密度；输入框聚焦时一律不触发。
   useEffect(() => {
-    const anyModalOpen =
+    const otherModalOpen =
       modalEnvOpen ||
       modalCategoryOpen ||
       modalExportOpen ||
@@ -696,7 +722,22 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (document.activeElement as HTMLElement | null)?.tagName;
       if (tag && ["INPUT", "TEXTAREA", "SELECT"].includes(tag)) return;
-      if (anyModalOpen) {
+
+      // ?（Shift + /）开关快捷键帮助层
+      if (e.key === "?" && (!otherModalOpen || helpOpen)) {
+        e.preventDefault();
+        setHelpOpen((v) => !v);
+        return;
+      }
+
+      if (helpOpen) {
+        if (e.key === "Escape") {
+          setHelpOpen(false);
+        }
+        return;
+      }
+
+      if (otherModalOpen) {
         if (e.key === "Escape") {
           setModalEnvOpen(false);
           setModalCategoryOpen(false);
@@ -746,6 +787,26 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
         }
       } else if (!e.metaKey && !e.ctrlKey && !e.altKey) {
         const lower = e.key.toLowerCase();
+
+        // 三栏折叠
+        if (e.key === "[") {
+          e.preventDefault();
+          setSidebarCollapsed((v) => !v);
+          return;
+        }
+        if (e.key === "]") {
+          e.preventDefault();
+          setInspectorCollapsed((v) => !v);
+          return;
+        }
+
+        // 密度：1 紧凑 / 2 标准 / 3 宽松
+        if (e.key === "1" || e.key === "2" || e.key === "3") {
+          e.preventDefault();
+          setDensity(e.key === "1" ? "compact" : e.key === "2" ? "comfortable" : "spacious");
+          return;
+        }
+
         if (lower === "e") {
           e.preventDefault();
           if (viewMode !== "compare") {
@@ -805,6 +866,8 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     modalSdImportOpen,
     deleteModalCard,
     needsLibrarySetup,
+    helpOpen,
+    setDensity,
   ]);
 
   const stageTitle = useMemo(() => {
@@ -1125,6 +1188,9 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
 
   return (
     <div className="app-shell">
+      <a className="skip-link" href="#pf-main">
+        跳到主内容
+      </a>
       <input
         ref={fileInputRef}
         type="file"
@@ -1163,34 +1229,48 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
         onOpenCategoryConfig={() => setModalCategoryOpen(true)}
         onOpenExport={() => setModalExportOpen(true)}
         onLogout={onLogout}
+        density={density}
+        onSelectDensity={setDensity}
+        onOpenShortcuts={() => setHelpOpen(true)}
       />
 
-      <main className="workspace">
-        <Sidebar
-          stats={stats}
-          health={health}
-          activeScope={activeScope}
-          cullScope={cullScope}
-          activeMonth={activeMonth}
-          pendingFolderName={config?.pending_folder || "待确认"}
-          onSelectScope={(scope) => {
-            setActiveMonth(null);
-            setCullScope("all");
-            setActiveScope(scope);
-          }}
-          onSelectCullScope={(scope) => {
-            setActiveMonth(null);
-            setActiveScope("all_main");
-            setCullScope(scope);
-          }}
-          onSelectMonth={(ym) => {
-            setActiveScope("all_main");
-            setCullScope("all");
-            setActiveMonth(ym);
-          }}
-          onDropPhotoToCategory={handleRecategorize}
-          onOpenWorkspaceTree={() => setModalTreeOpen(true)}
-        />
+      <main
+        className={`workspace ${sidebarCollapsed ? "sidebar-collapsed" : ""} ${
+          inspectorCollapsed ? "inspector-collapsed" : ""
+        }`}
+        id="pf-main"
+        tabIndex={-1}
+      >
+        <ErrorBoundary compact title="左侧导航渲染出错" description="导航区域渲染失败，可重试恢复，图库数据不受影响。">
+          <Sidebar
+            stats={stats}
+            health={health}
+            activeScope={activeScope}
+            cullScope={cullScope}
+            activeMonth={activeMonth}
+            pendingFolderName={config?.pending_folder || "待确认"}
+            onSelectScope={(scope) => {
+              setActiveMonth(null);
+              setCullScope("all");
+              setActiveScope(scope);
+            }}
+            onSelectCullScope={(scope) => {
+              setActiveMonth(null);
+              setActiveScope("all_main");
+              setCullScope(scope);
+            }}
+            onSelectMonth={(ym) => {
+              setActiveScope("all_main");
+              setCullScope("all");
+              setActiveMonth(ym);
+            }}
+            onDropPhotoToCategory={handleRecategorize}
+            onOpenWorkspaceTree={() => setModalTreeOpen(true)}
+            loading={!photosLoadedOnce && !connectionError}
+            error={connectionError || Boolean(photosError)}
+            onRetry={() => setServerEpoch((v) => v + 1)}
+          />
+        </ErrorBoundary>
 
         {viewMode === "compare" ? (
           <section className="center-stage">
@@ -1219,6 +1299,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
             />
           </section>
         ) : (
+          <ErrorBoundary compact title="图库区域渲染出错" description="图库渲染失败，可重试恢复，照片与索引数据不受影响。">
           <GalleryView
             cards={galleryCards}
             presets={presets}
@@ -1291,86 +1372,93 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
               setEngineFilter("all");
             }}
             onDropFilesUpload={handleUploadFiles}
+            loading={photosLoading && !photosLoadedOnce}
+            error={Boolean(photosError)}
+            errorDetail={photosError}
+            onRetry={() => setServerEpoch((v) => v + 1)}
           />
+          </ErrorBoundary>
         )}
 
-        <InspectorPanel
-          photo={selectedPhoto}
-          activeCard={selectedCard}
-          histogram={histogramState?.data ?? null}
-          histogramBaseline={histogramState?.baselineParams ?? null}
-          draftParams={draftParams}
-          spacePeek={viewMode === "compare" && spacePeek}
-          categories={config?.categories || []}
-          pendingFolderName={config?.pending_folder || "待确认"}
-          presets={presets}
-          envReport={envReport}
-          agentConfig={agentConfig}
-          agentSteps={selectedPhoto ? agentSteps.filter((st) => st.photo_id === selectedPhoto.id) : []}
-          psRunning={psRunning}
-          isGrading={isGrading}
-          renderElapsedMs={renderElapsedMs}
-          onOpenProtocol={() => setModalProtocolOpen(true)}
-          onOpenEnvCheck={() => setModalEnvOpen(true)}
-          onChangeCategory={handleRecategorize}
-          onUpdateMetadata={async (id, payload) => {
-            try {
-              const updated = await api.updatePhotoMetadata(id, payload);
-              setPhotos((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
-              await loadMetadata();
-              pushToast("元数据已保存", "拍摄参数已写入本地索引库（原图保持只读）", "success");
-            } catch (err) {
-              pushToast("保存元数据失败", String(err), "error");
+        <ErrorBoundary compact title="右侧检查器渲染出错" description="检查器渲染失败，可重试恢复，图库数据不受影响。">
+          <InspectorPanel
+            photo={selectedPhoto}
+            activeCard={selectedCard}
+            histogram={histogramState?.data ?? null}
+            histogramBaseline={histogramState?.baselineParams ?? null}
+            draftParams={draftParams}
+            spacePeek={viewMode === "compare" && spacePeek}
+            categories={config?.categories || []}
+            pendingFolderName={config?.pending_folder || "待确认"}
+            presets={presets}
+            envReport={envReport}
+            agentConfig={agentConfig}
+            agentSteps={selectedPhoto ? agentSteps.filter((st) => st.photo_id === selectedPhoto.id) : []}
+            psRunning={psRunning}
+            isGrading={isGrading}
+            renderElapsedMs={renderElapsedMs}
+            onOpenProtocol={() => setModalProtocolOpen(true)}
+            onOpenEnvCheck={() => setModalEnvOpen(true)}
+            onChangeCategory={handleRecategorize}
+            onUpdateMetadata={async (id, payload) => {
+              try {
+                const updated = await api.updatePhotoMetadata(id, payload);
+                setPhotos((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+                await loadMetadata();
+                pushToast("元数据已保存", "拍摄参数已写入本地索引库（原图保持只读）", "success");
+              } catch (err) {
+                pushToast("保存元数据失败", String(err), "error");
+              }
+            }}
+            onReparseExif={async (id) => {
+              try {
+                const updated = await api.reparsePhotoExif(id);
+                setPhotos((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+                await loadMetadata();
+                pushToast("EXIF 重新识别完成", `机身: ${updated.camera_info?.model || updated.camera_info?.make || "无"} · 时间: ${updated.exif_taken_at.slice(0, 16)}`, "info");
+              } catch (err) {
+                pushToast("重新识别失败", String(err), "error");
+              }
+            }}
+            onApplyPreset={handleApplyPreset}
+            onChangeParams={handleDraftParamsChange}
+            onRunPsAgent={() =>
+              selectedPhoto &&
+              handleApplyPreset(selectedCard?.presetId ?? selectedPhoto.active_preset, "agent_ps", true, "jsx_hybrid")
             }
-          }}
-          onReparseExif={async (id) => {
-            try {
-              const updated = await api.reparsePhotoExif(id);
-              setPhotos((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
-              await loadMetadata();
-              pushToast("EXIF 重新识别完成", `机身: ${updated.camera_info?.model || updated.camera_info?.make || "无"} · 时间: ${updated.exif_taken_at.slice(0, 16)}`, "info");
-            } catch (err) {
-              pushToast("重新识别失败", String(err), "error");
+            onRunDesktopGuiAgent={(instruction) =>
+              selectedPhoto &&
+              handleApplyPreset(
+                selectedCard?.presetId ?? selectedPhoto.active_preset,
+                "agent_ps",
+                true,
+                "desktop_gui_agent",
+                instruction
+              )
             }
-          }}
-          onApplyPreset={handleApplyPreset}
-          onChangeParams={handleDraftParamsChange}
-          onRunPsAgent={() =>
-            selectedPhoto &&
-            handleApplyPreset(selectedCard?.presetId ?? selectedPhoto.active_preset, "agent_ps", true, "jsx_hybrid")
-          }
-          onRunDesktopGuiAgent={(instruction) =>
-            selectedPhoto &&
-            handleApplyPreset(
-              selectedCard?.presetId ?? selectedPhoto.active_preset,
-              "agent_ps",
-              true,
-              "desktop_gui_agent",
-              instruction
-            )
-          }
-          onOpenPsd={(id) =>
-            api
-              .openPhotoPsd(id)
-              .then(() => pushToast("正在打开工程文件", "已调用系统 Photoshop 打开 .psd", "success"))
-              .catch((e) => pushToast("打开失败", String(e), "error"))
-          }
-          onBatchApplyPreset={async (presetId) => {
-            const ids = photos.filter((p) => !p.is_hidden_timeline).map((p) => p.id);
-            if (!ids.length) return;
-            const res = await api.batchApplyPreset({ photo_ids: ids, preset_id: presetId, recompute_ai_params: true });
-            await loadPhotos();
-            pushToast("批量套用完成", `已更新 ${res.updated_count} 张照片`, "success");
-          }}
-          onOverrideScreenshot={() => {
-            if (!selectedPhoto) return;
-            handleDraftParamsChange(
-              { ...(draftParams ?? selectedCard?.gradingJson ?? selectedPhoto.grading_json), skip_artistic_grading: false },
-              { commitImmediately: true }
-            );
-          }}
-          onRequestDeleteCard={(card) => setDeleteModalCard(card)}
-        />
+            onOpenPsd={(id) =>
+              api
+                .openPhotoPsd(id)
+                .then(() => pushToast("正在打开工程文件", "已调用系统 Photoshop 打开 .psd", "success"))
+                .catch((e) => pushToast("打开失败", String(e), "error"))
+            }
+            onBatchApplyPreset={async (presetId) => {
+              const ids = photos.filter((p) => !p.is_hidden_timeline).map((p) => p.id);
+              if (!ids.length) return;
+              const res = await api.batchApplyPreset({ photo_ids: ids, preset_id: presetId, recompute_ai_params: true });
+              await loadPhotos();
+              pushToast("批量套用完成", `已更新 ${res.updated_count} 张照片`, "success");
+            }}
+            onOverrideScreenshot={() => {
+              if (!selectedPhoto) return;
+              handleDraftParamsChange(
+                { ...(draftParams ?? selectedCard?.gradingJson ?? selectedPhoto.grading_json), skip_artistic_grading: false },
+                { commitImmediately: true }
+              );
+            }}
+            onRequestDeleteCard={(card) => setDeleteModalCard(card)}
+          />
+        </ErrorBoundary>
       </main>
 
       <footer className="statusbar">
@@ -1390,7 +1478,11 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
           <span><span className="kbd">Space</span> 长按看原图</span>
           <span><span className="kbd">←</span><span className="kbd">→</span> 切换</span>
           <span><span className="kbd">↑</span><span className="kbd">↓</span> 连拍组</span>
+          <span><span className="kbd">[</span><span className="kbd">]</span> 折叠面板</span>
+          <span><span className="kbd">1</span><span className="kbd">2</span><span className="kbd">3</span> 密度</span>
+          <span><span className="kbd">?</span> 快捷键</span>
           <button
+            type="button"
             className="btn btn-sm"
             style={{ height: "20px", fontSize: "10.5px", padding: "0 7px" }}
             disabled={isScanning}
@@ -1415,6 +1507,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
             🔍 重扫全库 EXIF
           </button>
           <button
+            type="button"
             className="btn btn-sm"
             style={{ height: "20px", fontSize: "10.5px", padding: "0 7px" }}
             disabled={isScanning}
@@ -1650,9 +1743,15 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
         }
       />
 
-      <div className="toast-stack">
+      <ShortcutHelp open={helpOpen} onClose={() => setHelpOpen(false)} />
+
+      <div className="toast-stack" role="status" aria-live="polite" aria-label="通知中心">
         {toasts.map((t) => (
-          <div key={t.id} className={`toast ${t.type}`}>
+          <div
+            key={t.id}
+            className={`toast ${t.type}`}
+            role={t.type === "error" ? "alert" : "status"}
+          >
             <div className="toast-title">{t.title}</div>
             <div className="toast-msg">{t.msg}</div>
           </div>
@@ -1660,10 +1759,18 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       </div>
 
       {needsLibrarySetup && onCompleteLibrarySetup && (
-        <div className="modal-backdrop open">
-          <div className="modal" style={{ maxWidth: "500px" }}>
+        <div className="modal-backdrop open" role="presentation">
+          <div
+            className="modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="pf-setup-title"
+            tabIndex={-1}
+            ref={setupDialogRef}
+            style={{ maxWidth: "500px" }}
+          >
             <div className="modal-header">
-              <div className="modal-title">📁 欢迎使用 V3！绑定当前账号的本机图库目录</div>
+              <div className="modal-title" id="pf-setup-title">📁 欢迎使用 V3！绑定当前账号的本机图库目录</div>
             </div>
             <div className="modal-body">
               <p style={{ margin: 0, fontSize: "12.5px", color: "var(--text-secondary)", lineHeight: 1.6 }}>

@@ -1,0 +1,64 @@
+/* ==========================================================================
+ * 应用骨架：app-shell / workspace / center-stage
+ * ========================================================================== */
+
+/* App Layout */
+
+.app-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  width: 100vw;
+  background: var(--bg-app);
+}
+
+/* Main 3-Column Workspace */
+
+.workspace {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 248px 1fr 330px;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* --------------------------------------------------------------------------
+ * 三栏骨架的响应式与折叠态（[ / ] 快捷键，仅切 class + 状态，数据流不变）
+ * -------------------------------------------------------------------------- */
+.workspace {
+  grid-template-columns: var(--sidebar-w) 1fr var(--inspector-w);
+}
+
+.workspace.sidebar-collapsed {
+  grid-template-columns: 0 1fr var(--inspector-w);
+}
+
+.workspace.sidebar-collapsed > .sidebar {
+  display: none;
+}
+
+.workspace.inspector-collapsed {
+  grid-template-columns: var(--sidebar-w) 1fr 0;
+}
+
+.workspace.inspector-collapsed > .inspector {
+  display: none;
+}
+
+.workspace.sidebar-collapsed.inspector-collapsed {
+  grid-template-columns: 0 1fr 0;
+}
+
+@media (max-width: 1280px) {
+  .workspace {
+    --sidebar-w: 220px;
+    --inspector-w: 300px;
+  }
+}
+
+@media (max-width: 1024px) {
+  .workspace {
+    --sidebar-w: 196px;
+    --inspector-w: 272px;
+  }
+}

@@ -1,4 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
+import { DensityToggle } from "./DensityToggle";
+import type { Density } from "../hooks/useDensity";
 import type { AuthUser, EnvCheckReport, SdImportStatusResponse } from "../types/pixelflow";
 
 interface TopBarProps {
@@ -22,6 +24,9 @@ interface TopBarProps {
   onOpenCategoryConfig: () => void;
   onOpenExport: () => void;
   onLogout?: () => void;
+  density: Density;
+  onSelectDensity: (next: Density) => void;
+  onOpenShortcuts: () => void;
 }
 
 const SAMPLE_QUERIES = [
@@ -55,6 +60,9 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenCategoryConfig,
   onOpenExport,
   onLogout,
+  density,
+  onSelectDensity,
+  onOpenShortcuts,
 }) => {
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const searchWrapRef = useRef<HTMLDivElement>(null);
@@ -127,6 +135,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         </div>
 
         <button
+          type="button"
           className="root-pill"
           onClick={onOpenWorkspaceTree}
           title="查看物理目录树 (PRD 2.2) 与切换图库目录"
@@ -159,15 +168,19 @@ export const TopBar: React.FC<TopBarProps> = ({
           onChange={(e) => onSearchChange(e.target.value)}
           placeholder="离线自然语言搜图：试试“海边日落”、“手机聊天截图”..."
           autoComplete="off"
+          aria-label="离线自然语言搜图"
+          role="searchbox"
         />
         <div className="search-meta">
           <span className="clip-badge">
             {searchQuery && searchLatencyMs !== null ? `SigLIP2 · ${Math.round(searchLatencyMs)}ms` : "SigLIP2 ONNX"}
           </span>
           <button
+            type="button"
             className={`search-clear ${searchQuery ? "visible" : ""}`}
             onClick={onClearSearch}
             title="清除检索"
+            aria-label="清除检索"
           >
             ×
           </button>
@@ -201,12 +214,21 @@ export const TopBar: React.FC<TopBarProps> = ({
             className={sdPillClass}
             onClick={onOpenSdImport}
             title="查看 SD 卡自动去重导入状态、策略开关与手动补扫"
+            aria-haspopup="dialog"
+            aria-label={`SD 卡导入状态：${sdPillText}`}
           >
             <span>💾 {sdPillText}</span>
           </button>
         )}
 
-        <button className={badgeClass} onClick={onOpenEnvCheck} title="点击查看 FR-300 本地依赖与权限自检详情">
+        <button
+          type="button"
+          className={badgeClass}
+          onClick={onOpenEnvCheck}
+          title="点击查看 FR-300 本地依赖与权限自检详情"
+          aria-haspopup="dialog"
+          aria-label={`环境自检：${badgeText}`}
+        >
           <span className="pulse-dot" />
           <span>{badgeText}</span>
         </button>
@@ -222,11 +244,12 @@ export const TopBar: React.FC<TopBarProps> = ({
           </button>
         )}
 
-        <button className="btn" onClick={onOpenServerConfig} title="配置本机或局域网桌面服务端地址（供 Android 端连入）">
+        <button type="button" className="btn" onClick={onOpenServerConfig} title="配置本机或局域网桌面服务端地址（供 Android 端连入）">
           <span>📡 连接</span>
         </button>
 
         <button
+          type="button"
           className="btn"
           onClick={onScanOrUploadClick}
           disabled={isScanning}
@@ -235,11 +258,11 @@ export const TopBar: React.FC<TopBarProps> = ({
           <span>{isScanning ? "⏳ 入库中..." : "📥 导入 / 扫描"}</span>
         </button>
 
-        <button className="btn" onClick={onOpenCategoryConfig} title="自定义分类规则与 config.yaml 配置 (FR-105)">
+        <button type="button" className="btn" onClick={onOpenCategoryConfig} title="自定义分类规则与 config.yaml 配置 (FR-105)">
           <span>⚙️ 分类规则</span>
         </button>
 
-        <button className="btn btn-primary" onClick={onOpenExport} title="批量导出高清成片 (FR-403)">
+        <button type="button" className="btn btn-primary" onClick={onOpenExport} title="批量导出高清成片 (FR-403)">
           <span>📤 导出成片</span>
           {exportSelectedCount > 0 && (
             <span
@@ -255,13 +278,29 @@ export const TopBar: React.FC<TopBarProps> = ({
           )}
         </button>
 
+        <DensityToggle density={density} onSelect={onSelectDensity} />
+
+        <button
+          type="button"
+          className="btn btn-sm topbar-help-btn"
+          onClick={onOpenShortcuts}
+          title="查看全部键盘快捷键 (?)"
+          aria-label="打开键盘快捷键帮助"
+          aria-keyshortcuts="?"
+        >
+          <span aria-hidden="true">⌨️</span>
+          <span className="btn-optional-label">快捷键</span>
+        </button>
+
         {authUser && onLogout && (
           <button
+            type="button"
             className="btn auth-user-pill"
             onClick={onLogout}
             title={`${authUser.email || authUser.display_name}${
               authUser.offline_grace ? "（当前处于 7 天离线宽限模式）" : ""
             } · 点击退出登录`}
+            aria-label={`账号 ${authUser.display_name || authUser.email || ""}，点击退出登录`}
           >
             <span className="auth-user-name">{authUser.display_name || authUser.email}</span>
             {authUser.offline_grace && <span className="auth-offline-tag">离线</span>}
