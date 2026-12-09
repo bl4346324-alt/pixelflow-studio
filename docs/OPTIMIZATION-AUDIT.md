@@ -383,7 +383,7 @@
 ## 附：方法与范围说明
 
 1. **行号来源**：全部基于本分支 `feat/opt-ui-revamp` 当前代码，写盘前用 `grep -n` / `sed -n` 逐条核对；基线为 `57805ca`（v0.3.0）。
-2. **已在本分支完成的基线项**（不属于上述待办）：`app.css` 3,373 行拆分为 14 个模块 + tokens；补齐 1280/1024/768/390 断点（原仅 2 处 `@media`）；新增 `ErrorBoundary` 与空/加载/错误态组件；`useDensity` + `?`/`[`/`]`/`1`/`2`/`3` 快捷键；`:focus-visible`、`prefers-reduced-motion`、skip-link、`role="dialog"` + 焦点陷阱/还原等基础 a11y；对比度：`--text-muted` #64748b→#8b98ab（`bg-card` 3.35→5.45:1），新增 `--accent-text`/`--rose-text` 文字变体并替换硬编码文字色（`frontend/src/styles/tokens.css:17`、`frontend/src/styles/tokens.css:22-23`）。
+2. **已在本分支完成的基线项**（不属于上述待办）：`app.css` 3,373 行拆分为 14 个文件（tokens + 12 个模块 + index 聚合入口）；补齐 1280/1024/768/390 断点（原仅 2 处 `@media`）；新增 `ErrorBoundary` 与空/加载/错误态组件；`useDensity` + `?`/`[`/`]`/`1`/`2`/`3` 快捷键；`:focus-visible`、`prefers-reduced-motion`、skip-link、`role="dialog"` + 焦点陷阱/还原等基础 a11y；对比度：`--text-muted` #64748b→#8b98ab（`bg-card` 3.35→5.45:1），新增 `--accent-text`/`--rose-text` 文字变体并替换硬编码文字色（`frontend/src/styles/tokens.css:17`、`frontend/src/styles/tokens.css:22-23`）。
 3. **本盘点未做事项**：未实现上述 30 条优化（除第 3 节 UI 改版范围内的样式/无障碍基线），未改 `backend/**`、`frontend/src-tauri/**`、`scripts/**`、`.github/**`、`*.conf.json`、`package.json` scripts/deps、`vite.config.ts`，未新增依赖。
 4. **复现命令**：`cd frontend && pnpm typecheck && pnpm build`；行号核对可用 `grep -n "<关键字>" <文件>`。
 

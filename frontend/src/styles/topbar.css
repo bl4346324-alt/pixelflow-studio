@@ -438,6 +438,16 @@
   gap: var(--space-1);
 }
 
+/* 数据填充期（自检中 / SD 状态未就绪）预留最小宽度：
+ * 文案从占位态切换为真实态时工具栏右簇宽度不再变化，左侧搜索区不被推动。 */
+.topbar-sd-pill {
+  min-width: 92px;
+}
+
+.topbar-env-pill {
+  min-width: 143px;
+}
+
 .search-box {
   height: var(--control-h-md);
 }

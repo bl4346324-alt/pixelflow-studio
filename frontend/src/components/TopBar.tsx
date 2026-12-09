@@ -211,7 +211,7 @@ export const TopBar: React.FC<TopBarProps> = ({
       <div className="topbar-right">
         {onOpenSdImport && (
           <button
-            className={sdPillClass}
+            className={`${sdPillClass} topbar-sd-pill`}
             onClick={onOpenSdImport}
             title="查看 SD 卡自动去重导入状态、策略开关与手动补扫"
             aria-haspopup="dialog"
@@ -223,7 +223,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
         <button
           type="button"
-          className={badgeClass}
+          className={`${badgeClass} topbar-env-pill`}
           onClick={onOpenEnvCheck}
           title="点击查看 FR-300 本地依赖与权限自检详情"
           aria-haspopup="dialog"
