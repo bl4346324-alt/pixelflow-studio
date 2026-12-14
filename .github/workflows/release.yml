@@ -203,6 +203,59 @@ jobs:
         with:
           workspaces: frontend/src-tauri
 
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-android-${{ hashFiles('frontend/src-tauri/Cargo.lock', 'frontend/package.json') }}
+          restore-keys: |
+            gradle-android-
+
+      - name: Configure Gradle Maven Central mirror
+        shell: bash
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat <<'EOF' > ~/.gradle/init.d/maven-mirror.gradle
+          import org.gradle.api.artifacts.dsl.RepositoryHandler
+          import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+
+          def mirrorUrl = "https://maven-central.storage-download.googleapis.com/maven2"
+          def rewriteCentral = { RepositoryHandler repos ->
+              repos.all { repo ->
+                  if (repo instanceof MavenArtifactRepository) {
+                      def u = repo.url?.toString() ?: ""
+                      if (u.startsWith("https://repo.maven.apache.org/maven2") || u.startsWith("https://repo1.maven.org/maven2")) {
+                          repo.setUrl(mirrorUrl)
+                      }
+                  }
+              }
+          }
+          def patchRepos = { RepositoryHandler repos ->
+              rewriteCentral(repos)
+              if (repos.findByName("GoogleMavenCentralMirror") == null) {
+                  def m = repos.maven {
+                      name = "GoogleMavenCentralMirror"
+                      url = uri(mirrorUrl)
+                  }
+                  if (repos.size() > 1) {
+                      repos.remove(m)
+                      repos.add(0, m)
+                  }
+              }
+          }
+
+          gradle.settingsEvaluated { settings ->
+              patchRepos(settings.pluginManagement.repositories)
+              rewriteCentral(settings.dependencyResolutionManagement.repositories)
+          }
+          allprojects {
+              patchRepos(buildscript.repositories)
+              rewriteCentral(repositories)
+          }
+          EOF
+
       - name: Install frontend dependencies and build web assets
         shell: bash
         env:
@@ -230,7 +283,17 @@ jobs:
           ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
-          pnpm --dir frontend exec tauri android build --apk --target aarch64 armv7 --ci
+          for attempt in 1 2 3; do
+            if pnpm --dir frontend exec tauri android build --apk --target aarch64 armv7 --ci; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "Android APK build failed after 3 attempts" >&2
+              exit 1
+            fi
+            echo "Android APK build attempt $attempt failed, retrying in 15s..."
+            sleep 15
+          done
 
           mkdir -p release-out
           TAG_VER="${GITHUB_REF_NAME}"
