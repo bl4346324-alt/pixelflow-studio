@@ -7,13 +7,15 @@ import math
 import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, Sequence
+from typing import TYPE_CHECKING, Any, Literal, Sequence
 
 import cv2
 import numpy as np
-import onnxruntime as ort
 
 from app.core.paths import get_models_dir
+
+if TYPE_CHECKING:
+    import onnxruntime as ort
 
 logger = logging.getLogger(__name__)
 
@@ -109,6 +111,8 @@ class EyeStateDetector:
         with self._lock:
             if self._session is not None:
                 return self._session
+            import onnxruntime as ort
+
             opts = ort.SessionOptions()
             opts.inter_op_num_threads = 1
             opts.intra_op_num_threads = 2

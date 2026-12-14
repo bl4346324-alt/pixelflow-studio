@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BACKEND_DIR = ROOT / "backend"
 FRONTEND_DIST_DIR = ROOT / "frontend" / "dist"
 BINARIES_DIR = ROOT / "frontend" / "src-tauri" / "binaries"
+SIDECAR_DIR = ROOT / "frontend" / "src-tauri" / "sidecar"
 
 # PyInstaller 显式隐藏导入与原生动态库收集清单（覆盖 uvicorn、ONNX Runtime、LibRaw、HEIF、Watchdog）
 HIDDEN_IMPORTS: tuple[str, ...] = (
@@ -80,6 +81,7 @@ def build_pyinstaller_cmd(
     py_bin: str,
     *,
     bundle_frontend: bool = False,
+    onefile: bool = False,
     data_sep: str = os.pathsep,
 ) -> list[str]:
     entry = BACKEND_DIR / "app" / "sidecar_entry.py"
@@ -89,7 +91,8 @@ def build_pyinstaller_cmd(
         "PyInstaller",
         "--noconfirm",
         "--clean",
-        "--onefile",
+        "--onefile" if onefile else "--onedir",
+        "--noupx",
         "--name",
         "pixelflow-backend",
         "--paths",
@@ -114,6 +117,7 @@ def build_pyinstaller_cmd(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Build PixelFlow Studio Python Sidecar binary via PyInstaller")
     parser.add_argument("--bundle-frontend", action="store_true", help="Also bundle built frontend/dist for LAN SPA access")
+    parser.add_argument("--onefile", action="store_true", help="Build legacy single-file executable (slower startup)")
     parser.add_argument("--dry-run", action="store_true", help="Print resolved PyInstaller command without executing")
     args = parser.parse_args(argv)
 
@@ -121,10 +125,11 @@ def main(argv: list[str] | None = None) -> int:
     triple = get_host_target_triple()
     ext = ".exe" if platform.system() == "Windows" else ""
     out_name = f"pixelflow-backend-{triple}{ext}"
-    cmd = build_pyinstaller_cmd(py_bin, bundle_frontend=args.bundle_frontend)
+    cmd = build_pyinstaller_cmd(py_bin, bundle_frontend=args.bundle_frontend, onefile=args.onefile)
 
     if args.dry_run:
-        print(f"Target binary: {BINARIES_DIR / out_name}")
+        target_desc = str(BINARIES_DIR / out_name) if args.onefile else str(SIDECAR_DIR)
+        print(f"Target sidecar: {target_desc}")
         print("Command:", " ".join(cmd))
         return 0
 
@@ -136,13 +141,25 @@ def main(argv: list[str] | None = None) -> int:
 
     subprocess.run(cmd, cwd=str(BACKEND_DIR), check=True)
 
-    built = BACKEND_DIR / "dist" / f"pixelflow-backend{ext}"
-    BINARIES_DIR.mkdir(parents=True, exist_ok=True)
-    target = BINARIES_DIR / out_name
-    shutil.copy2(built, target)
+    if args.onefile:
+        built = BACKEND_DIR / "dist" / f"pixelflow-backend{ext}"
+        BINARIES_DIR.mkdir(parents=True, exist_ok=True)
+        target = BINARIES_DIR / out_name
+        shutil.copy2(built, target)
+        if platform.system() == "Darwin" and shutil.which("codesign"):
+            subprocess.run(["codesign", "--force", "--sign", "-", str(target)], check=True)
+        print(f"Sidecar built (onefile): {target}")
+        return 0
+
+    built_dir = BACKEND_DIR / "dist" / "pixelflow-backend"
+    if SIDECAR_DIR.exists():
+        shutil.rmtree(SIDECAR_DIR)
+    shutil.copytree(built_dir, SIDECAR_DIR, symlinks=True)
+    (SIDECAR_DIR / ".gitkeep").touch()
+    target_exe = SIDECAR_DIR / f"pixelflow-backend{ext}"
     if platform.system() == "Darwin" and shutil.which("codesign"):
-        subprocess.run(["codesign", "--force", "--sign", "-", str(target)], check=True)
-    print(f"Sidecar built: {target}")
+        subprocess.run(["codesign", "--force", "--sign", "-", str(target_exe)], check=True)
+    print(f"Sidecar built (onedir): {SIDECAR_DIR}")
     return 0
 
 

@@ -18,7 +18,21 @@ mod desktop_runtime {
     pub fn setup_app(app: &mut App) {
         // 仅在发布打包态自动拉起 Python Sidecar（默认绑定 0.0.0.0 以便同 Wi-Fi / 虚拟局域网手机端直连）；开发态由 scripts/dev.py 管理
         if !cfg!(debug_assertions) {
-            if let Ok(cmd) = app.shell().sidecar("pixelflow-backend") {
+            let exe_name = if cfg!(windows) {
+                "pixelflow-backend.exe"
+            } else {
+                "pixelflow-backend"
+            };
+            let onedir_cmd = app
+                .path()
+                .resource_dir()
+                .ok()
+                .map(|dir| dir.join("sidecar").join(exe_name))
+                .filter(|path| path.is_file())
+                .map(|path| app.shell().command(path));
+            let sidecar_cmd = onedir_cmd.or_else(|| app.shell().sidecar("pixelflow-backend").ok());
+
+            if let Some(cmd) = sidecar_cmd {
                 if let Ok((mut rx, child)) = cmd
                     .env("PYTHONUNBUFFERED", "1")
                     .args(["--host", "0.0.0.0"])

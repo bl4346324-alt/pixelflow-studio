@@ -139,24 +139,13 @@ def health_check(request: Request) -> dict:
 @router.get("/system/env-check", response_model=EnvCheckReport)
 async def get_env_check(request: Request, refresh: bool = False) -> EnvCheckReport:
     runtime = request.app.state.runtime
-    if refresh or runtime.last_env_report is None:
-        cfg = load_agent_settings(runtime.paths.pixelflow_dir)
-        runtime.last_env_report = await async_check_environment(
-            custom_agent_path=cfg.agent_desktop_path or None,
-            custom_photoshop_path=cfg.photoshop_path or None,
-        )
-    return runtime.last_env_report
+    return await runtime.ensure_env_report(refresh=refresh)
 
 
 @router.post("/system/env-check/refresh", response_model=EnvCheckReport)
 async def refresh_env_check(request: Request) -> EnvCheckReport:
     runtime = request.app.state.runtime
-    cfg = load_agent_settings(runtime.paths.pixelflow_dir)
-    runtime.last_env_report = await async_check_environment(
-        custom_agent_path=cfg.agent_desktop_path or None,
-        custom_photoshop_path=cfg.photoshop_path or None,
-    )
-    return runtime.last_env_report
+    return await runtime.ensure_env_report(refresh=True)
 
 
 @router.get("/system/agent-config")

@@ -48,7 +48,7 @@ def test_tauri_icons_and_platform_split_configs() -> None:
 
     for plat in ("macos", "windows", "linux"):
         plat_conf = json.loads((tauri_dir / f"tauri.{plat}.conf.json").read_text(encoding="utf-8"))
-        assert plat_conf["bundle"]["externalBin"] == ["binaries/pixelflow-backend"]
+        assert plat_conf["bundle"]["resources"] == {"sidecar": "sidecar"}
 
     mac_conf = json.loads((tauri_dir / "tauri.macos.conf.json").read_text(encoding="utf-8"))
     assert mac_conf["bundle"]["macOS"]["signingIdentity"] == "-"
@@ -76,7 +76,7 @@ def test_sidecar_builder_and_manifest_patch(tmp_path: Path) -> None:
     cmd = build_sidecar.build_pyinstaller_cmd("python", bundle_frontend=False, data_sep=":")
     joined = " ".join(cmd)
     for required in (
-        "--onefile",
+        "--onedir",
         "uvicorn.loops.auto",
         "uvicorn.protocols.websockets.auto",
         "rawpy",
@@ -88,6 +88,9 @@ def test_sidecar_builder_and_manifest_patch(tmp_path: Path) -> None:
         "sidecar_entry.py",
     ):
         assert required in joined
+
+    onefile_cmd = build_sidecar.build_pyinstaller_cmd("python", bundle_frontend=False, onefile=True, data_sep=":")
+    assert "--onefile" in onefile_cmd
 
     from app.sidecar_entry import parse_args
 
@@ -142,6 +145,7 @@ def test_sidecar_builder_and_manifest_patch(tmp_path: Path) -> None:
     assert "targetSdk = 35" in gradle_after
     manifest_after = (app_main / "AndroidManifest.xml").read_text(encoding="utf-8")
     assert "android.permission.ACCESS_LOCAL_NETWORK" in manifest_after
+    assert "android.permission.CAMERA" in manifest_after
 
 
 def test_android_tauri_and_lan_cors_headers(tmp_path: Path) -> None:

@@ -27,7 +27,7 @@ import type {
 } from "./types/pixelflow";
 import { guessDefaultDeviceName } from "./utils/pairing";
 
-const CLIENT_APP_VERSION = "0.2.0";
+const CLIENT_APP_VERSION = "0.3.1";
 
 export const App: React.FC = () => {
   const isMobileViewport = useMobileViewport();
@@ -143,7 +143,23 @@ export const App: React.FC = () => {
         setBootError(null);
         await resolveServerBridge();
         if (cancelled) return;
-        const health = await api.getHealth();
+
+        const savedLanToken = getStoredLanToken();
+        const hasPairingParam = Boolean(qrTokenParam || codeParam.length === 6);
+
+        // 并行发起健康检查、离线态检查与 Supabase 本地会话读取，消除串行等待
+        const [health, prefetchedOffline, prefetchedSession] = await Promise.all([
+          api.getHealth(),
+          hasPairingParam || savedLanToken
+            ? Promise.resolve(null as OfflineAuthStatus | null)
+            : api.getOfflineStatus().catch(() => null),
+          hasPairingParam || savedLanToken || !supabaseClient
+            ? Promise.resolve(null)
+            : supabaseClient.auth
+                .getSession()
+                .then((res) => ({ ok: !res.error, session: res.data.session, error: res.error }))
+                .catch(() => ({ ok: false, session: null, error: new Error("session_error") })),
+        ]);
         if (cancelled) return;
 
         setBackendReady(true);
@@ -183,7 +199,6 @@ export const App: React.FC = () => {
         setBootStatusText("本地服务已就绪，正在核验登录态...");
 
         // 2) 若移动端已持有 30 天局域网设备令牌，向桌面后端校验是否仍有效（支持踢下线）
-        const savedLanToken = getStoredLanToken();
         if (savedLanToken) {
           setAuthToken(savedLanToken);
           try {
@@ -207,22 +222,28 @@ export const App: React.FC = () => {
           }
         }
 
-        let localOffline: OfflineAuthStatus | null = null;
-        try {
-          localOffline = await api.getOfflineStatus();
-        } catch {
-          // remote LAN client without token: requires explicit login
+        let localOffline: OfflineAuthStatus | null = prefetchedOffline;
+        if (localOffline === null && (hasPairingParam || savedLanToken)) {
+          try {
+            localOffline = await api.getOfflineStatus();
+          } catch {
+            // remote LAN client without token: requires explicit login
+          }
         }
 
         let cloudUnreachable = typeof navigator !== "undefined" && !navigator.onLine;
         if (supabaseClient) {
           try {
-            const { data, error } = await supabaseClient.auth.getSession();
-            if (error) {
+            const sessionState =
+              prefetchedSession ??
+              (await supabaseClient.auth
+                .getSession()
+                .then((res) => ({ ok: !res.error, session: res.data.session, error: res.error })));
+            if (!sessionState || !sessionState.ok || sessionState.error) {
               cloudUnreachable = true;
-            } else if (data.session?.access_token) {
+            } else if (sessionState.session?.access_token) {
               try {
-                await handleBackendVerify(data.session.access_token);
+                await handleBackendVerify(sessionState.session.access_token);
                 if (!cancelled) setAuthChecking(false);
                 return;
               } catch (verifyErr) {
@@ -262,14 +283,16 @@ export const App: React.FC = () => {
       } catch (err) {
         if (cancelled) return;
         const desktopLocalBoot = isTauriRuntime() && !getStoredServerUrl();
-        if (desktopLocalBoot && attempt < 30) {
+        const retryDelays = [120, 180, 250, 350, 500, 750, 1000];
+        if (desktopLocalBoot && attempt < 40) {
+          const delayMs = retryDelays[Math.min(attempt, retryDelays.length - 1)];
           attempt += 1;
           setBootStatusText(
-            attempt >= 2
-              ? "正在解压内置 AI 模型与启动本地图库服务，请稍候..."
+            attempt >= 6
+              ? "正在启动本地图库与 AI 引擎，请稍候..."
               : "正在连接本地桌面后端..."
           );
-          timerId = window.setTimeout(() => void boot(), 2000);
+          timerId = window.setTimeout(() => void boot(), delayMs);
           return;
         }
         setBackendReady(false);
@@ -343,6 +366,10 @@ export const App: React.FC = () => {
           isMobile={isMobileViewport}
           onClose={() => setServerModalOpen(false)}
           onConnected={() => setBootEpoch((v) => v + 1)}
+          onPaired={(paired) => {
+            handleLanPaired(paired);
+            setAuthChecking(false);
+          }}
         />
       </>
     );
@@ -365,6 +392,10 @@ export const App: React.FC = () => {
           isMobile={isMobileViewport}
           onClose={() => setServerModalOpen(false)}
           onConnected={() => setBootEpoch((v) => v + 1)}
+          onPaired={(paired) => {
+            handleLanPaired(paired);
+            setAuthChecking(false);
+          }}
         />
       </>
     );

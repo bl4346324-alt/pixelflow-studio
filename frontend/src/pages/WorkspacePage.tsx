@@ -161,22 +161,27 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   }, []);
 
   const loadMetadata = useCallback(async () => {
-    const [h, s, c, p, e, ac, sd] = await Promise.all([
+    const secondaryPromise = Promise.allSettled([
+      api.getEnvCheck(),
+      api.getAgentConfig(),
+      api.getSdImportStatus(),
+    ]).then(([envRes, agentRes, sdRes]) => {
+      if (envRes.status === "fulfilled") setEnvReport(envRes.value);
+      if (agentRes.status === "fulfilled") setAgentConfig(agentRes.value);
+      if (sdRes.status === "fulfilled") setSdStatus(sdRes.value);
+    });
+
+    const [h, s, c, p] = await Promise.all([
       api.getHealth(),
       api.getSidebarStats(),
       api.getConfig(),
       api.getPresets(),
-      api.getEnvCheck(),
-      api.getAgentConfig(),
-      api.getSdImportStatus().catch(() => null),
     ]);
     setHealth(h);
     setStats(s);
     setConfig(c);
     setPresets(p.presets);
-    setEnvReport(e);
-    setAgentConfig(ac);
-    if (sd) setSdStatus(sd);
+    void secondaryPromise;
   }, []);
 
   const loadPhotos = useCallback(async () => {
@@ -253,9 +258,11 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
 
     const connectWithRetry = async () => {
       try {
-        await resolveServerBridge();
-        if (cancelled) return;
-        setBridgeReadyCount((v) => v + 1);
+        if (isBridgePending()) {
+          await resolveServerBridge();
+          if (cancelled) return;
+          setBridgeReadyCount((v) => v + 1);
+        }
         await loadMetadata();
         if (cancelled) return;
         hasConnectedOnceRef.current = true;
@@ -263,21 +270,21 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
         if (notifiedWarmup) {
           setStatusLastAction("内置 AI 服务与图库已就绪");
         }
-        await loadPhotos().catch(() => {});
       } catch (err) {
         if (cancelled) return;
         const desktopLocalBoot = isTauriRuntime() && !getStoredServerUrl();
-        // 打包态 PyInstaller 单文件首次解压可能需 15~45s，自动静默轮询等待而非立刻报红
-        if (desktopLocalBoot && attempt < 30) {
+        const retryDelays = [150, 250, 400, 700, 1000];
+        if (desktopLocalBoot && attempt < 40) {
+          const delayMs = retryDelays[Math.min(attempt, retryDelays.length - 1)];
           attempt += 1;
-          if (attempt === 2 && !notifiedWarmup) {
+          if (attempt === 6 && !notifiedWarmup) {
             notifiedWarmup = true;
             setStatusLastAction("正在启动内置 AI 引擎与本地图库服务，请稍候...");
-            pushToast("正在启动内置服务", "首次解压 AI 模型约需 15~45 秒，就绪后会自动载入图库", "info");
+            pushToast("正在启动内置服务", "正在初始化本地 AI 引擎与图库索引，就绪后会自动载入", "info");
           }
           timerId = window.setTimeout(() => {
             void connectWithRetry();
-          }, 2000);
+          }, delayMs);
           return;
         }
         setConnectionError(true);
@@ -294,7 +301,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       cancelled = true;
       if (timerId !== undefined) window.clearTimeout(timerId);
     };
-  }, [loadMetadata, loadPhotos, pushToast, serverEpoch]);
+  }, [loadMetadata, pushToast, serverEpoch]);
 
   useEffect(() => {
     if (isBridgePending()) return;

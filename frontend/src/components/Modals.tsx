@@ -4,11 +4,19 @@ import {
   api,
   getApiBase,
   getConfiguredServerUrl,
+  setAuthToken,
+  setStoredLanToken,
   setStoredServerUrl,
   testServerConnection,
 } from "../services/api";
-import { buildMobilePairingUrl, formatCountdown } from "../utils/pairing";
+import {
+  buildMobilePairingUrl,
+  formatCountdown,
+  guessDefaultDeviceName,
+  parsePairingInput,
+} from "../utils/pairing";
 import { useDialogA11y } from "../hooks/useDialogA11y";
+import { MobileQrScanner } from "./MobileQrScanner";
 import type {
   AgentConfigUpdatePayload,
   AgentProvider,
@@ -21,6 +29,7 @@ import type {
   HealthResponse,
   LanDeviceSession,
   LanPairingCreateResponse,
+  LanPairingExchangeResponse,
   PhotoRecord,
   PresetCard,
   ProtocolResponse,
@@ -1023,11 +1032,13 @@ export const ServerConnectionModal: React.FC<{
   isMobile?: boolean;
   onClose: () => void;
   onConnected: () => void;
-}> = ({ open, health = null, isMobile = false, onClose, onConnected }) => {
+  onPaired?: (paired: LanPairingExchangeResponse) => void;
+}> = ({ open, health = null, isMobile = false, onClose, onConnected, onPaired }) => {
   const [urlInput, setUrlInput] = useState("");
   const [testing, setTesting] = useState(false);
   const [copiedText, setCopiedText] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [mobileScannerOpen, setMobileScannerOpen] = useState(false);
 
   // Desktop Phase 4 LAN QR pairing & device management state
   const [pairing, setPairing] = useState<LanPairingCreateResponse | null>(null);
@@ -1068,10 +1079,14 @@ export const ServerConnectionModal: React.FC<{
   }, [isMobile]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setMobileScannerOpen(false);
+      return;
+    }
     setUrlInput(getConfiguredServerUrl() || getApiBase() || "");
     setTestResult(null);
     setCopiedText(null);
+    setMobileScannerOpen(false);
     if (!isMobile) {
       void loadDesktopPairingAndDevices(true);
     }
@@ -1081,12 +1096,14 @@ export const ServerConnectionModal: React.FC<{
   useEffect(() => {
     if (!open || isMobile) return;
     const tick = window.setInterval(() => {
+      if (document.visibilityState !== "visible") return;
       if (pairing?.expires_at) {
         const rem = Math.max(0, Math.floor((new Date(pairing.expires_at).getTime() - Date.now()) / 1000));
         setCountdownSec(rem);
       }
     }, 1000);
     const poll = window.setInterval(() => {
+      if (document.visibilityState !== "visible") return;
       void loadDesktopPairingAndDevices(false);
     }, 5000);
     return () => {
@@ -1094,6 +1111,66 @@ export const ServerConnectionModal: React.FC<{
       window.clearInterval(poll);
     };
   }, [open, isMobile, pairing?.expires_at, loadDesktopPairingAndDevices]);
+
+  const handleMobileQrScanned = useCallback(
+    async (rawText: string) => {
+      const parsed = parsePairingInput(rawText);
+      if (!parsed.serverUrl && !parsed.qrToken && !parsed.code) {
+        setTestResult({ ok: false, msg: "未识别到有效的桌面端连接地址或配对二维码" });
+        return;
+      }
+
+      setTesting(true);
+      setTestResult(null);
+      try {
+        const targetServer = parsed.serverUrl || urlInput.trim();
+        let libraryRoot = "";
+        if (targetServer) {
+          const healthResp = await testServerConnection(targetServer);
+          setStoredServerUrl(targetServer);
+          setUrlInput(getConfiguredServerUrl() || targetServer);
+          libraryRoot = healthResp.library_root;
+        }
+
+        if (parsed.qrToken || parsed.code) {
+          const paired = await api.exchangeLanPairing({
+            ...(parsed.qrToken ? { qr_token: parsed.qrToken } : {}),
+            ...(parsed.code ? { code: parsed.code } : {}),
+            device_name: guessDefaultDeviceName(),
+          });
+          setMobileScannerOpen(false);
+          if (onPaired) {
+            onPaired(paired);
+            onClose();
+            return;
+          }
+          setStoredLanToken(paired.access_token);
+          setAuthToken(paired.access_token);
+          setTestResult({
+            ok: true,
+            msg: `已扫码配对并连通图库（${paired.library_root || libraryRoot}）`,
+          });
+          onConnected();
+          return;
+        }
+
+        setMobileScannerOpen(false);
+        setTestResult({
+          ok: true,
+          msg: `已扫码连通桌面端（${libraryRoot || targetServer}）`,
+        });
+        onConnected();
+      } catch (err) {
+        setTestResult({
+          ok: false,
+          msg: `扫码连接失败：${err instanceof Error ? err.message : String(err)}`,
+        });
+      } finally {
+        setTesting(false);
+      }
+    },
+    [onClose, onConnected, onPaired, urlInput]
+  );
 
   const lanUrls = useMemo(() => {
     const merged = [...(pairing?.lan_urls || []), ...(health?.lan_urls || [])];
@@ -1178,6 +1255,41 @@ export const ServerConnectionModal: React.FC<{
         </div>
 
         <div className="modal-body" style={{ display: "grid", gap: "12px" }}>
+          {isMobile && (
+            <div className="check-card" style={{ flexDirection: "column", alignItems: "stretch", gap: "10px" }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
+                <div>
+                  <div style={{ fontSize: "13px", fontWeight: 700, color: "var(--text-primary)" }}>
+                    📷 扫码连接桌面端
+                  </div>
+                  <div style={{ fontSize: "11.5px", color: "var(--text-muted)", marginTop: "2px" }}>
+                    扫描电脑弹窗里的二维码，自动填入地址并完成配对
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={testing}
+                  onClick={() => {
+                    setTestResult(null);
+                    setMobileScannerOpen((v) => !v);
+                  }}
+                >
+                  {mobileScannerOpen ? "收起扫码" : "开始扫码"}
+                </button>
+              </div>
+              {mobileScannerOpen && (
+                <MobileQrScanner
+                  open={mobileScannerOpen}
+                  busy={testing}
+                  onDetected={handleMobileQrScanned}
+                  onError={(msg) => setTestResult({ ok: false, msg })}
+                  onClose={() => setMobileScannerOpen(false)}
+                />
+              )}
+            </div>
+          )}
+
           {!isMobile && (
             <div className="check-card" style={{ flexDirection: "column", alignItems: "stretch", gap: "12px" }}>
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>

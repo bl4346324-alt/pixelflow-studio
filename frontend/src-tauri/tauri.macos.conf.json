@@ -1,9 +1,9 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "bundle": {
-    "externalBin": [
-      "binaries/pixelflow-backend"
-    ],
+    "resources": {
+      "sidecar": "sidecar"
+    },
     "macOS": {
       "signingIdentity": "-",
       "hardenedRuntime": false,

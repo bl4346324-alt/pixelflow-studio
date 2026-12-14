@@ -6,13 +6,16 @@ import hashlib
 import json
 import threading
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import cv2
 import numpy as np
-import onnxruntime as ort
-from tokenizers import Tokenizer
 
 from app.core import get_models_dir
+
+if TYPE_CHECKING:
+    import onnxruntime as ort
+    from tokenizers import Tokenizer
 
 DEFAULT_SIGLIP_DIR = "siglip2-base"
 
@@ -44,6 +47,8 @@ class SigLIP2Engine:
         if self._vision_sess is None:
             if not self.vision_path.is_file():
                 raise FileNotFoundError(f"Vision ONNX model missing: {self.vision_path}")
+            import onnxruntime as ort
+
             opts = ort.SessionOptions()
             opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
             self._vision_sess = ort.InferenceSession(
@@ -57,6 +62,9 @@ class SigLIP2Engine:
         if self._text_sess is None or self._tokenizer is None:
             if not self.text_path.is_file() or not self.tokenizer_path.is_file():
                 raise FileNotFoundError(f"Text ONNX model or tokenizer missing in {self.model_dir}")
+            import onnxruntime as ort
+            from tokenizers import Tokenizer
+
             opts = ort.SessionOptions()
             opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
             self._text_sess = ort.InferenceSession(

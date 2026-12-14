@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { useMobileViewport } from "../hooks/useMobileViewport";
 import {
   api,
@@ -10,6 +10,7 @@ import {
 import { isSupabaseConfigured, signInWithEmail, signUpWithEmail } from "../services/supabase";
 import type { LanPairingExchangeResponse } from "../types/pixelflow";
 import { guessDefaultDeviceName, parsePairingInput } from "../utils/pairing";
+import { MobileQrScanner } from "./MobileQrScanner";
 
 interface AuthGatePageProps {
   backendReady: boolean;
@@ -57,12 +58,7 @@ export const AuthGatePage: React.FC<AuthGatePageProps> = ({
   const [pairCodeInput, setPairCodeInput] = useState("");
   const [pairLinkInput, setPairLinkInput] = useState("");
   const [showQrExtras, setShowQrExtras] = useState(false);
-
-  // Optional live camera QR scanning via native BarcodeDetector (Android Chrome / WebView)
-  const [cameraActive, setCameraActive] = useState(false);
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const streamRef = useRef<MediaStream | null>(null);
-  const scanTimerRef = useRef<number | null>(null);
+  const [scannerOpen, setScannerOpen] = useState(false);
 
   useEffect(() => {
     setLocalBackendReady(backendReady);
@@ -76,22 +72,6 @@ export const AuthGatePage: React.FC<AuthGatePageProps> = ({
       setErrorMsg(initialNotice);
     }
   }, [initialNotice]);
-
-  const stopCameraScanner = useCallback(() => {
-    if (scanTimerRef.current !== null) {
-      window.clearInterval(scanTimerRef.current);
-      scanTimerRef.current = null;
-    }
-    if (streamRef.current) {
-      for (const track of streamRef.current.getTracks()) {
-        track.stop();
-      }
-      streamRef.current = null;
-    }
-    setCameraActive(false);
-  }, []);
-
-  useEffect(() => () => stopCameraScanner(), [stopCameraScanner]);
 
   const handleTestServer = async (targetUrl?: string): Promise<boolean> => {
     const candidate = (targetUrl ?? serverInput).trim();
@@ -123,8 +103,8 @@ export const AuthGatePage: React.FC<AuthGatePageProps> = ({
   const executePairing = useCallback(
     async (rawInput: string) => {
       const parsed = parsePairingInput(rawInput);
-      if (!parsed.code && !parsed.qrToken) {
-        setErrorMsg("请输入电脑端显示的 6 位数字配对码，或粘贴扫码链接");
+      if (!parsed.code && !parsed.qrToken && !parsed.serverUrl) {
+        setErrorMsg("请输入电脑端显示的 6 位数字配对码，或扫描/粘贴扫码链接");
         return;
       }
 
@@ -137,6 +117,7 @@ export const AuthGatePage: React.FC<AuthGatePageProps> = ({
           setStoredServerUrl(parsed.serverUrl);
           setServerInput(parsed.serverUrl);
           setLocalBackendReady(true);
+          setShowServerEditor(false);
         } else if (!localBackendReady) {
           if (serverInput.trim()) {
             await testServerConnection(serverInput);
@@ -147,12 +128,19 @@ export const AuthGatePage: React.FC<AuthGatePageProps> = ({
           }
         }
 
+        if (!parsed.code && !parsed.qrToken) {
+          setScannerOpen(false);
+          setInfoMsg(`已连通电脑端 (${parsed.serverUrl})，请输入 6 位配对码或扫桌面端配对二维码`);
+          onServerConnected?.();
+          return;
+        }
+
         const res = await api.exchangeLanPairing({
           ...(parsed.qrToken ? { qr_token: parsed.qrToken } : {}),
           ...(parsed.code ? { code: parsed.code } : {}),
           device_name: guessDefaultDeviceName(),
         });
-        stopCameraScanner();
+        setScannerOpen(false);
         if (onPaired) {
           onPaired(res);
         } else {
@@ -164,58 +152,16 @@ export const AuthGatePage: React.FC<AuthGatePageProps> = ({
         setSubmitting(false);
       }
     },
-    [localBackendReady, onAuthenticated, onPaired, stopCameraScanner]
+    [localBackendReady, onAuthenticated, onPaired, onServerConnected, serverInput]
   );
 
-  const handleStartCameraScan = async () => {
-    setErrorMsg(null);
-    const DetectorCtor = (window as unknown as {
-      BarcodeDetector?: new (opts?: { formats?: string[] }) => {
-        detect: (src: ImageBitmapSource) => Promise<Array<{ rawValue?: string }>>;
-      };
-    }).BarcodeDetector;
-
-    if (!DetectorCtor || !navigator.mediaDevices?.getUserMedia) {
-      setShowQrExtras(true);
-      setInfoMsg("当前浏览器不支持网页直扫，请用手机相机扫电脑二维码打开，或直接粘贴扫码链接。");
-      return;
-    }
-
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: "environment" } },
-      });
-      streamRef.current = stream;
-      setCameraActive(true);
-      const detector = new DetectorCtor({ formats: ["qr_code"] });
-
-      window.setTimeout(() => {
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          void videoRef.current.play().catch(() => {});
-        }
-      }, 40);
-
-      scanTimerRef.current = window.setInterval(async () => {
-        const video = videoRef.current;
-        if (!video || video.readyState < 2) return;
-        try {
-          const hits = await detector.detect(video);
-          const rawValue = hits?.[0]?.rawValue?.trim();
-          if (rawValue) {
-            stopCameraScanner();
-            await executePairing(rawValue);
-          }
-        } catch {
-          // ignore transient frame decode error
-        }
-      }, 280);
-    } catch {
-      stopCameraScanner();
-      setShowQrExtras(true);
-      setInfoMsg("未开启相机权限，请用手机相机扫码打开，或直接粘贴扫码链接。");
-    }
-  };
+  const handleQrDetected = useCallback(
+    async (rawText: string) => {
+      setScannerOpen(false);
+      await executePairing(rawText);
+    },
+    [executePairing]
+  );
 
   const handleAccountSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -298,17 +244,41 @@ export const AuthGatePage: React.FC<AuthGatePageProps> = ({
                   onChange={(e) => setServerInput(e.target.value)}
                   placeholder="例如 http://192.168.1.100:8000"
                 />
-                <button
-                  type="button"
-                  className="mob-auth-btn-secondary"
-                  disabled={testingServer}
-                  onClick={() => void handleTestServer()}
-                >
-                  {testingServer ? "连接中..." : "测试并保存"}
-                </button>
+                <div className="mob-pair-quick-row">
+                  <button
+                    type="button"
+                    className="mob-auth-btn-secondary"
+                    disabled={testingServer || submitting}
+                    onClick={() => void handleTestServer()}
+                  >
+                    {testingServer ? "连接中..." : "测试并保存"}
+                  </button>
+                  <button
+                    type="button"
+                    className="mob-auth-btn-secondary"
+                    disabled={testingServer || submitting}
+                    onClick={() => {
+                      setErrorMsg(null);
+                      setInfoMsg(null);
+                      setScannerOpen((v) => !v);
+                    }}
+                  >
+                    {scannerOpen ? "关闭扫码" : "📷 扫码填入"}
+                  </button>
+                </div>
               </div>
             )}
           </div>
+
+          {scannerOpen && (
+            <MobileQrScanner
+              open={scannerOpen}
+              busy={submitting}
+              onDetected={handleQrDetected}
+              onError={(msg) => setErrorMsg(msg)}
+              onClose={() => setScannerOpen(false)}
+            />
+          )}
 
           <div className="auth-tabs mobile-auth-tabs" role="tablist">
             <button
@@ -345,23 +315,28 @@ export const AuthGatePage: React.FC<AuthGatePageProps> = ({
                 void executePairing(pairLinkInput.trim() || pairCodeInput);
               }}
             >
+              <button
+                type="button"
+                className="mob-scan-primary-btn"
+                disabled={submitting}
+                onClick={() => {
+                  setErrorMsg(null);
+                  setInfoMsg(null);
+                  setScannerOpen((v) => !v);
+                }}
+              >
+                {scannerOpen ? "收起扫码器" : "📷 扫电脑端二维码一键连接"}
+              </button>
+
               <div className="auth-field mobile-auth-field">
                 <div className="mob-field-label-row">
                   <span>6 位配对码</span>
                   <button
                     type="button"
                     className="mob-inline-text-action"
-                    onClick={() => {
-                      if (cameraActive) {
-                        stopCameraScanner();
-                      } else if (!showQrExtras) {
-                        void handleStartCameraScan();
-                      } else {
-                        setShowQrExtras(false);
-                      }
-                    }}
+                    onClick={() => setShowQrExtras((v) => !v)}
                   >
-                    {cameraActive ? "关闭相机" : showQrExtras ? "收起扫码/链接" : "扫码或粘贴链接"}
+                    {showQrExtras ? "收起链接框" : "粘贴扫码链接"}
                   </button>
                 </div>
                 <input
@@ -383,13 +358,6 @@ export const AuthGatePage: React.FC<AuthGatePageProps> = ({
                   placeholder="输入电脑端 6 位数字"
                 />
               </div>
-
-              {cameraActive && (
-                <div className="mob-qr-camera-wrap">
-                  <video ref={videoRef} playsInline muted className="mob-qr-video" />
-                  <span className="mob-qr-hint">将桌面端二维码置于画面中央</span>
-                </div>
-              )}
 
               {showQrExtras && (
                 <label className="auth-field mobile-auth-field">

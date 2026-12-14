@@ -57,6 +57,7 @@ def patch_android_manifest(manifest_path: Path = ANDROID_MANIFEST) -> bool:
     for extra_perm in (
         "android.permission.ACCESS_NETWORK_STATE",
         "android.permission.ACCESS_LOCAL_NETWORK",
+        "android.permission.CAMERA",
     ):
         if extra_perm not in updated:
             updated, perm_added = re.subn(
@@ -72,6 +73,14 @@ def patch_android_manifest(manifest_path: Path = ANDROID_MANIFEST) -> bool:
                     updated,
                     count=1,
                 )
+
+    if "android.hardware.camera" not in updated:
+        updated, _ = re.subn(
+            r'(<uses-permission\s+android:name="android\.permission\.CAMERA"\s*/>)',
+            r'\1\n    <uses-feature android:name="android.hardware.camera" android:required="false" />',
+            updated,
+            count=1,
+        )
 
     if not re.search(r'android:usesCleartextTraffic\s*=\s*["\']true["\']', updated):
         # Tauri v2 默认模板自带 `android:usesCleartextTraffic="${usesCleartextTraffic}"`，

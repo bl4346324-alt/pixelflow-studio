@@ -109,6 +109,7 @@ class AppRuntime:
         self.agent_executor: PhotoshopAgentExecutor
         self.sd_service = SdImportService(self)
         self.last_env_report: EnvCheckReport | None = None
+        self._env_check_task: asyncio.Task[EnvCheckReport] | None = None
 
         if not defer_init:
             self._init_workspace_components(self.library_root)
@@ -158,6 +159,22 @@ class AppRuntime:
         finally:
             self.sd_service.end_workspace_switch()
 
+    async def _warm_env_report(self) -> EnvCheckReport:
+        agent_cfg = load_agent_settings(self.paths.pixelflow_dir)
+        report = await async_check_environment(
+            custom_agent_path=agent_cfg.agent_desktop_path or None,
+            custom_photoshop_path=agent_cfg.photoshop_path or None,
+        )
+        self.last_env_report = report
+        return report
+
+    async def ensure_env_report(self, *, refresh: bool = False) -> EnvCheckReport:
+        if not refresh and self.last_env_report is not None:
+            return self.last_env_report
+        if not refresh and self._env_check_task is not None and not self._env_check_task.done():
+            return await asyncio.shield(self._env_check_task)
+        return await self._warm_env_report()
+
     async def startup(self) -> None:
         if not self._initialized:
             self._init_workspace_components(self.library_root)
@@ -165,14 +182,19 @@ class AppRuntime:
         if self.enable_watcher:
             self.watcher.start()
             self.sd_service.start()
-        # FR-300 启动异步探测，不阻塞服务就绪
-        agent_cfg = load_agent_settings(self.paths.pixelflow_dir)
-        self.last_env_report = await async_check_environment(
-            custom_agent_path=agent_cfg.agent_desktop_path or None,
-            custom_photoshop_path=agent_cfg.photoshop_path or None,
-        )
+        # FR-300 后台异步预热探测，不阻塞 FastAPI lifespan 端口监听与首屏 /api/health
+        if self._env_check_task is None or self._env_check_task.done():
+            self._env_check_task = asyncio.create_task(self._warm_env_report())
 
     async def shutdown(self) -> None:
+        if self._env_check_task is not None and not self._env_check_task.done():
+            self._env_check_task.cancel()
+            try:
+                await self._env_check_task
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                pass
         self.sd_service.stop()
         if self._initialized:
             self.watcher.stop()
