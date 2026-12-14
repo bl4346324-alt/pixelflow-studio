@@ -232,7 +232,8 @@ jobs:
                   }
               }
           }
-          def patchRepos = { RepositoryHandler repos ->
+          def patchRepos = { RepositoryHandler repos, boolean isPluginMgmt ->
+              def hadAny = !repos.isEmpty()
               rewriteCentral(repos)
               if (repos.findByName("GoogleMavenCentralMirror") == null) {
                   def m = repos.maven {
@@ -244,14 +245,17 @@ jobs:
                       repos.add(0, m)
                   }
               }
+              if (isPluginMgmt && !hadAny) {
+                  repos.gradlePluginPortal()
+              }
           }
 
           gradle.settingsEvaluated { settings ->
-              patchRepos(settings.pluginManagement.repositories)
+              patchRepos(settings.pluginManagement.repositories, true)
               rewriteCentral(settings.dependencyResolutionManagement.repositories)
           }
           allprojects {
-              patchRepos(buildscript.repositories)
+              patchRepos(buildscript.repositories, false)
               rewriteCentral(repositories)
           }
           EOF
